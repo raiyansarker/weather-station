@@ -11,8 +11,59 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const createDevice = `-- name: CreateDevice :one
+INSERT INTO devices (id, name, public_key_spki, location)
+VALUES ($1, $2, $3, $4)
+RETURNING id, name, public_key_spki, location, status, created_at, last_seen_at
+`
+
+type CreateDeviceParams struct {
+	ID            string `json:"id"`
+	Name          string `json:"name"`
+	PublicKeySpki string `json:"public_key_spki"`
+	Location      string `json:"location"`
+}
+
+func (q *Queries) CreateDevice(ctx context.Context, arg CreateDeviceParams) (Device, error) {
+	row := q.db.QueryRow(ctx, createDevice,
+		arg.ID,
+		arg.Name,
+		arg.PublicKeySpki,
+		arg.Location,
+	)
+	var i Device
+	err := row.Scan(
+		&i.ID,
+		&i.Name,
+		&i.PublicKeySpki,
+		&i.Location,
+		&i.Status,
+		&i.CreatedAt,
+		&i.LastSeenAt,
+	)
+	return i, err
+}
+
+const deleteDevice = `-- name: DeleteDevice :exec
+DELETE FROM devices WHERE id = $1
+`
+
+func (q *Queries) DeleteDevice(ctx context.Context, id string) error {
+	_, err := q.db.Exec(ctx, deleteDevice, id)
+	return err
+}
+
+const deleteWeatherReadingsByDevice = `-- name: DeleteWeatherReadingsByDevice :exec
+DELETE FROM weather_readings WHERE device_id = $1
+`
+
+func (q *Queries) DeleteWeatherReadingsByDevice(ctx context.Context, deviceID string) error {
+	_, err := q.db.Exec(ctx, deleteWeatherReadingsByDevice, deviceID)
+	return err
+}
+
 const getDeviceByID = `-- name: GetDeviceByID :one
-SELECT id, name, credential_hash, status, created_at, last_seen_at FROM devices WHERE id = $1 LIMIT 1
+SELECT id, name, public_key_spki, location, status, created_at, last_seen_at FROM devices WHERE id = $1 LIMIT 1
 `
 
 func (q *Queries) GetDeviceByID(ctx context.Context, id string) (Device, error) {
@@ -21,7 +72,8 @@ func (q *Queries) GetDeviceByID(ctx context.Context, id string) (Device, error) 
 	err := row.Scan(
 		&i.ID,
 		&i.Name,
-		&i.CredentialHash,
+		&i.PublicKeySpki,
+		&i.Location,
 		&i.Status,
 		&i.CreatedAt,
 		&i.LastSeenAt,
@@ -29,14 +81,15 @@ func (q *Queries) GetDeviceByID(ctx context.Context, id string) (Device, error) 
 	return i, err
 }
 
-const getLiveWeather = `-- name: GetLiveWeather :one
-SELECT recorded_at, id, device_id, temperature_c, relative_humidity_pct, pressure_hpa, light_level FROM weather_readings 
-ORDER BY recorded_at DESC 
+const getLiveWeatherByDevice = `-- name: GetLiveWeatherByDevice :one
+SELECT recorded_at, id, device_id, temperature_c, relative_humidity_pct, pressure_hpa, light_level FROM weather_readings
+WHERE device_id = $1
+ORDER BY recorded_at DESC
 LIMIT 1
 `
 
-func (q *Queries) GetLiveWeather(ctx context.Context) (WeatherReading, error) {
-	row := q.db.QueryRow(ctx, getLiveWeather)
+func (q *Queries) GetLiveWeatherByDevice(ctx context.Context, deviceID string) (WeatherReading, error) {
+	row := q.db.QueryRow(ctx, getLiveWeatherByDevice, deviceID)
 	var i WeatherReading
 	err := row.Scan(
 		&i.RecordedAt,
@@ -50,19 +103,22 @@ func (q *Queries) GetLiveWeather(ctx context.Context) (WeatherReading, error) {
 	return i, err
 }
 
-const getWeatherHistory = `-- name: GetWeatherHistory :many
-SELECT recorded_at, id, device_id, temperature_c, relative_humidity_pct, pressure_hpa, light_level FROM weather_readings 
-WHERE recorded_at >= $1 AND recorded_at < $2 
+const getWeatherHistoryByDevice = `-- name: GetWeatherHistoryByDevice :many
+SELECT recorded_at, id, device_id, temperature_c, relative_humidity_pct, pressure_hpa, light_level FROM weather_readings
+WHERE device_id = $1
+  AND recorded_at >= $2
+  AND recorded_at < $3
 ORDER BY recorded_at ASC
 `
 
-type GetWeatherHistoryParams struct {
+type GetWeatherHistoryByDeviceParams struct {
+	DeviceID     string             `json:"device_id"`
 	RecordedAt   pgtype.Timestamptz `json:"recorded_at"`
 	RecordedAt_2 pgtype.Timestamptz `json:"recorded_at_2"`
 }
 
-func (q *Queries) GetWeatherHistory(ctx context.Context, arg GetWeatherHistoryParams) ([]WeatherReading, error) {
-	rows, err := q.db.Query(ctx, getWeatherHistory, arg.RecordedAt, arg.RecordedAt_2)
+func (q *Queries) GetWeatherHistoryByDevice(ctx context.Context, arg GetWeatherHistoryByDeviceParams) ([]WeatherReading, error) {
+	rows, err := q.db.Query(ctx, getWeatherHistoryByDevice, arg.DeviceID, arg.RecordedAt, arg.RecordedAt_2)
 	if err != nil {
 		return nil, err
 	}
@@ -126,6 +182,38 @@ func (q *Queries) InsertWeatherReading(ctx context.Context, arg InsertWeatherRea
 		&i.LightLevel,
 	)
 	return i, err
+}
+
+const listDevices = `-- name: ListDevices :many
+SELECT id, name, public_key_spki, location, status, created_at, last_seen_at FROM devices ORDER BY created_at ASC
+`
+
+func (q *Queries) ListDevices(ctx context.Context) ([]Device, error) {
+	rows, err := q.db.Query(ctx, listDevices)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Device
+	for rows.Next() {
+		var i Device
+		if err := rows.Scan(
+			&i.ID,
+			&i.Name,
+			&i.PublicKeySpki,
+			&i.Location,
+			&i.Status,
+			&i.CreatedAt,
+			&i.LastSeenAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const updateDeviceLastSeen = `-- name: UpdateDeviceLastSeen :exec

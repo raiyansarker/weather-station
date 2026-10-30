@@ -9,12 +9,13 @@ import (
 )
 
 type Device struct {
-	ID             string             `json:"id"`
-	Name           string             `json:"name"`
-	CredentialHash string             `json:"credential_hash"`
-	Status         string             `json:"status"`
-	CreatedAt      pgtype.Timestamptz `json:"created_at"`
-	LastSeenAt     pgtype.Timestamptz `json:"last_seen_at"`
+	ID            string             `json:"id"`
+	Name          string             `json:"name"`
+	PublicKeySpki string             `json:"public_key_spki"`
+	Location      string             `json:"location"`
+	Status        string             `json:"status"`
+	CreatedAt     pgtype.Timestamptz `json:"created_at"`
+	LastSeenAt    pgtype.Timestamptz `json:"last_seen_at"`
 }
 
 type WeatherReading struct {
