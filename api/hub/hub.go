@@ -1,0 +1,99 @@
+package hub
+
+import (
+	"encoding/json"
+	"fmt"
+	"sync"
+
+	"github.com/gofiber/contrib/websocket"
+)
+
+// Conn wraps a websocket connection with a write mutex.
+type Conn struct {
+	WS        *websocket.Conn
+	DeviceID  string
+	writeMu   sync.Mutex
+	closing   bool
+}
+
+func (c *Conn) WriteJSON(v any) error {
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	if c.closing {
+		return fmt.Errorf("connection closing")
+	}
+	return c.WS.WriteJSON(v)
+}
+
+func (c *Conn) WriteMessage(messageType int, data []byte) error {
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	if c.closing {
+		return fmt.Errorf("connection closing")
+	}
+	return c.WS.WriteMessage(messageType, data)
+}
+
+// Hub tracks authenticated device WebSocket sessions.
+type Hub struct {
+	mu      sync.RWMutex
+	devices map[string]*Conn
+}
+
+func New() *Hub {
+	return &Hub{
+		devices: make(map[string]*Conn),
+	}
+}
+
+// Register binds an authenticated connection to a device ID.
+// Replaces any existing connection for that device.
+func (h *Hub) Register(deviceID string, conn *Conn) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if prev, ok := h.devices[deviceID]; ok && prev != conn {
+		prev.writeMu.Lock()
+		prev.closing = true
+		prev.writeMu.Unlock()
+		_ = prev.WS.Close()
+	}
+	conn.DeviceID = deviceID
+	h.devices[deviceID] = conn
+}
+
+// Unregister removes the connection if it is still the active one for the device.
+func (h *Hub) Unregister(conn *Conn) {
+	if conn.DeviceID == "" {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if cur, ok := h.devices[conn.DeviceID]; ok && cur == conn {
+		delete(h.devices, conn.DeviceID)
+	}
+}
+
+// IsOnline reports whether a device has an active session.
+func (h *Hub) IsOnline(deviceID string) bool {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	_, ok := h.devices[deviceID]
+	return ok
+}
+
+// SendJSON sends a JSON payload to a connected device.
+func (h *Hub) SendJSON(deviceID string, v any) error {
+	h.mu.RLock()
+	conn, ok := h.devices[deviceID]
+	h.mu.RUnlock()
+	if !ok {
+		return ErrDeviceOffline
+	}
+	data, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	return conn.WriteMessage(websocket.TextMessage, data)
+}
+
+var ErrDeviceOffline = fmt.Errorf("device offline")
