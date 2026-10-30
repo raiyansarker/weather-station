@@ -8,9 +8,11 @@ import Snackbar from '@mui/material/Snackbar'
 import Stack from '@mui/material/Stack'
 import TextField from '@mui/material/TextField'
 import Typography from '@mui/material/Typography'
+import { use$ } from '@legendapp/state/react'
 
-import type { AppSettings } from '../data/settings'
+import { clearAuth, auth$ } from '../state/auth'
 import { useFleet } from '../fleet/FleetContext'
+import type { AppSettings } from '../data/settings'
 
 function Section({
   title,
@@ -35,26 +37,50 @@ function Section({
 }
 
 export function SettingsPage() {
+  const auth = use$(auth$)
   const { settings, updateSettings } = useFleet()
+  const [apiBaseUrl, setApiBaseUrl] = useState(auth.apiBaseUrl)
+  const [apiKey, setApiKey] = useState(auth.apiKey)
   const [draft, setDraft] = useState<AppSettings>(settings)
   const [saved, setSaved] = useState(false)
+
+  useEffect(() => {
+    setApiBaseUrl(auth.apiBaseUrl)
+    setApiKey(auth.apiKey)
+  }, [auth.apiBaseUrl, auth.apiKey])
 
   useEffect(() => {
     setDraft(settings)
   }, [settings])
 
-  const dirty = JSON.stringify(draft) !== JSON.stringify(settings)
-
-  function setField<K extends keyof AppSettings>(key: K, value: AppSettings[K]) {
-    setDraft((prev) => ({ ...prev, [key]: value }))
-  }
+  const authDirty =
+    apiBaseUrl.trim().replace(/\/$/, '') !== auth.apiBaseUrl.replace(/\/$/, '') ||
+    apiKey !== auth.apiKey
+  const unitsDirty =
+    draft.temperatureUnit !== settings.temperatureUnit ||
+    draft.pressureUnit !== settings.pressureUnit
+  const dirty = authDirty || unitsDirty
 
   function handleSave() {
-    updateSettings(draft)
+    if (authDirty) {
+      auth$.set({
+        apiBaseUrl: apiBaseUrl.trim().replace(/\/$/, ''),
+        apiKey: apiKey.trim(),
+      })
+    }
+    if (unitsDirty) {
+      updateSettings({
+        ...settings,
+        temperatureUnit: draft.temperatureUnit,
+        pressureUnit: draft.pressureUnit,
+      })
+    }
     setSaved(true)
   }
 
   function handleReset() {
+    setApiBaseUrl(auth.apiBaseUrl)
+    setApiKey(auth.apiKey)
     setDraft(settings)
   }
 
@@ -65,7 +91,7 @@ export function SettingsPage() {
           Settings
         </Typography>
         <Typography variant="body2" color="text.secondary">
-          API connection and display units. Demo only — saved in this browser session.
+          API connection is stored in this browser (Legend State + localStorage).
         </Typography>
       </Box>
 
@@ -87,22 +113,34 @@ export function SettingsPage() {
         </Alert>
       )}
 
-      <Section title="API connection" description="Where Weather Admin talks to the Go backend.">
+      <Section
+        title="API connection"
+        description="Base URL and admin master password used for /api/v1/admin."
+      >
         <TextField
-          label="API base URL"
+          label="API URL"
           fullWidth
           size="small"
-          value={draft.apiBaseUrl}
-          onChange={(e) => setField('apiBaseUrl', e.target.value)}
+          value={apiBaseUrl}
+          onChange={(e) => setApiBaseUrl(e.target.value)}
         />
         <TextField
           label="Admin API key"
           type="password"
           fullWidth
           size="small"
-          value={draft.apiKey}
-          onChange={(e) => setField('apiKey', e.target.value)}
+          value={apiKey}
+          onChange={(e) => setApiKey(e.target.value)}
         />
+        <Button
+          color="inherit"
+          variant="outlined"
+          onClick={() => {
+            clearAuth()
+          }}
+        >
+          Sign out (clear key)
+        </Button>
       </Section>
 
       <Section title="Units" description="How readings appear in charts and tables.">
@@ -112,7 +150,12 @@ export function SettingsPage() {
           fullWidth
           size="small"
           value={draft.temperatureUnit}
-          onChange={(e) => setField('temperatureUnit', e.target.value as 'c' | 'f')}
+          onChange={(e) =>
+            setDraft((prev) => ({
+              ...prev,
+              temperatureUnit: e.target.value as 'c' | 'f',
+            }))
+          }
         >
           <MenuItem value="c">Celsius (°C)</MenuItem>
           <MenuItem value="f">Fahrenheit (°F)</MenuItem>
@@ -123,7 +166,12 @@ export function SettingsPage() {
           fullWidth
           size="small"
           value={draft.pressureUnit}
-          onChange={(e) => setField('pressureUnit', e.target.value as 'hpa' | 'inhg')}
+          onChange={(e) =>
+            setDraft((prev) => ({
+              ...prev,
+              pressureUnit: e.target.value as 'hpa' | 'inhg',
+            }))
+          }
         >
           <MenuItem value="hpa">hPa</MenuItem>
           <MenuItem value="inhg">inHg</MenuItem>
@@ -143,7 +191,7 @@ export function SettingsPage() {
         open={saved}
         autoHideDuration={2500}
         onClose={() => setSaved(false)}
-        message="Settings saved for this session"
+        message="Settings saved"
         anchorOrigin={{ vertical: 'bottom', horizontal: 'center' }}
       />
     </Stack>

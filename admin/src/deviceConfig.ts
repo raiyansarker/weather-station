@@ -1,5 +1,4 @@
 import type { NewDeviceInput } from './fleet/FleetContext'
-import type { AppSettings } from './data/settings'
 
 export type TelemetryGroup = {
   enabled: boolean
@@ -11,6 +10,8 @@ export type DeviceProvisionOptions = {
   sensors: TelemetryGroup
   internal: TelemetryGroup
   privateKeyPkcs8B64: string
+  apiBaseUrl: string
+  defaultSsid: string
 }
 
 function yamlQuote(value: string): string {
@@ -26,7 +27,14 @@ function bytesToBase64(bytes: ArrayBuffer): string {
   return btoa(bin)
 }
 
-/** Ed25519 key pair via Web Crypto. Private key goes in device YAML; public key stays in admin for later API registration. */
+function toWsBase(httpBase: string): string {
+  const base = httpBase.replace(/\/$/, '')
+  if (base.startsWith('https://')) return `wss://${base.slice('https://'.length)}`
+  if (base.startsWith('http://')) return `ws://${base.slice('http://'.length)}`
+  return base
+}
+
+/** Ed25519 key pair via Web Crypto. Private key goes in device YAML; public key is registered with the API. */
 export async function generateEd25519KeyPair(): Promise<{
   privateKeyPkcs8B64: string
   publicKeySpkiB64: string
@@ -47,10 +55,11 @@ export async function generateEd25519KeyPair(): Promise<{
 
 export function buildDeviceConfigYaml(
   input: Omit<NewDeviceInput, 'publicKeySpkiB64'>,
-  settings: AppSettings,
   options: DeviceProvisionOptions,
 ): { yaml: string; filename: string } {
   const id = input.id.trim()
+  const httpBase = options.apiBaseUrl.replace(/\/$/, '')
+  const wsBase = toWsBase(httpBase)
 
   const yaml = `# Weather Station device config
 # Flash as /config.yaml on the node.
@@ -62,13 +71,12 @@ device:
   location: ${yamlQuote(input.location.trim() || 'unassigned')}
 
 wifi:
-  ssid: ${yamlQuote(input.ssid.trim() || settings.defaultSsid)}
+  ssid: ${yamlQuote(input.ssid.trim() || options.defaultSsid)}
   password: ${yamlQuote(options.wifiPassword)}
 
 api:
-  base_url: ${yamlQuote(settings.apiBaseUrl.replace(/\/$/, ''))}
-  telemetry_path: "/api/v1/telemetry"
-  api_key: ${yamlQuote(settings.apiKey)}
+  base_url: ${yamlQuote(httpBase)}
+  websocket_url: ${yamlQuote(`${wsBase}/ws/devices`)}
   auth:
     algorithm: Ed25519
     private_key_pkcs8: ${yamlQuote(options.privateKeyPkcs8B64)}

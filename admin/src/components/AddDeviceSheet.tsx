@@ -13,6 +13,7 @@ import CloseIcon from '@mui/icons-material/Close'
 import ContentCopyIcon from '@mui/icons-material/ContentCopy'
 import DownloadIcon from '@mui/icons-material/Download'
 
+import { useCreateDeviceMutation } from '../api/hooks'
 import {
   buildDeviceConfigYaml,
   copyText,
@@ -21,6 +22,7 @@ import {
   type TelemetryGroup,
 } from '../deviceConfig'
 import { useFleet, type NewDeviceInput } from '../fleet/FleetContext'
+import { auth$ } from '../state/auth'
 
 const emptyForm = (defaultSsid: string): Omit<NewDeviceInput, 'publicKeySpkiB64'> => ({
   id: '',
@@ -91,7 +93,8 @@ function TelemetryGroupRow({
 }
 
 export function AddDeviceSheet({ open, onClose, onAdded }: Props) {
-  const { addDevice, settings } = useFleet()
+  const { settings } = useFleet()
+  const createDevice = useCreateDeviceMutation()
   const [step, setStep] = useState<Step>('form')
   const [form, setForm] = useState(() => emptyForm(settings.defaultSsid))
   const [wifiPassword, setWifiPassword] = useState('')
@@ -150,22 +153,22 @@ export function AddDeviceSheet({ open, onClose, onAdded }: Props) {
     setError(null)
     try {
       const keys = await generateEd25519KeyPair()
-      const input: NewDeviceInput = {
-        ...form,
-        publicKeySpkiB64: keys.publicKeySpkiB64,
-      }
-      const result = addDevice(input)
-      if (!result.ok) {
-        setError(result.error)
-        return
-      }
-
       const id = form.id.trim()
-      const built = buildDeviceConfigYaml(form, settings, {
+      await createDevice.mutateAsync({
+        id,
+        name: form.name.trim(),
+        location: form.location.trim(),
+        public_key_spki: keys.publicKeySpkiB64,
+      })
+
+      const auth = auth$.get()
+      const built = buildDeviceConfigYaml(form, {
         wifiPassword: wifiPassword.trim(),
         sensors: sensorGroup,
         internal: internalGroup,
         privateKeyPkcs8B64: keys.privateKeyPkcs8B64,
+        apiBaseUrl: auth.apiBaseUrl,
+        defaultSsid: settings.defaultSsid,
       })
       setProvisionedId(id)
       setConfigYaml(built.yaml)
@@ -175,7 +178,7 @@ export function AddDeviceSheet({ open, onClose, onAdded }: Props) {
       setError(
         err instanceof Error
           ? err.message
-          : 'Could not generate Ed25519 keys in this browser.',
+          : 'Could not register device or generate Ed25519 keys.',
       )
     } finally {
       setSubmitting(false)

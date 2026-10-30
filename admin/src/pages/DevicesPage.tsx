@@ -1,6 +1,8 @@
 import { useMemo, useState, type MouseEvent } from 'react'
+import Alert from '@mui/material/Alert'
 import Box from '@mui/material/Box'
 import Button from '@mui/material/Button'
+import CircularProgress from '@mui/material/CircularProgress'
 import Dialog from '@mui/material/Dialog'
 import DialogActions from '@mui/material/DialogActions'
 import DialogContent from '@mui/material/DialogContent'
@@ -29,42 +31,54 @@ import DeleteOutlineIcon from '@mui/icons-material/DeleteOutline'
 import HistoryIcon from '@mui/icons-material/History'
 import MoreHorizIcon from '@mui/icons-material/MoreHoriz'
 import OpenInNewIcon from '@mui/icons-material/OpenInNew'
-import ReceiptLongIcon from '@mui/icons-material/ReceiptLong'
 import RestartAltIcon from '@mui/icons-material/RestartAlt'
 import NetworkPingIcon from '@mui/icons-material/NetworkPing'
 import { Link as RouterLink, useNavigate } from 'react-router-dom'
 
+import {
+  useDeleteDeviceMutation,
+  useDevicesQuery,
+  useSendCommandMutation,
+} from '../api/hooks'
+import type { ApiDevice } from '../api/types'
 import { AddDeviceSheet } from '../components/AddDeviceSheet'
 import { StatusChip } from '../components/StatusChip'
-import { formatTime, formatUptime, type Device, type DeviceStatus } from '../data/demo'
-import { useFleet } from '../fleet/FleetContext'
+import { formatTime, type DeviceStatus } from '../data/demo'
 
-const statuses: Array<DeviceStatus | 'all'> = ['all', 'online', 'degraded', 'offline']
+type OnlineFilter = 'all' | DeviceStatus
+
+function deviceStatus(d: ApiDevice): DeviceStatus {
+  return d.online ? 'online' : 'offline'
+}
 
 export function DevicesPage() {
-  const { devices, settings, removeDevice } = useFleet()
   const navigate = useNavigate()
+  const devicesQuery = useDevicesQuery()
+  const deleteMutation = useDeleteDeviceMutation()
+  const commandMutation = useSendCommandMutation()
+
   const [addOpen, setAddOpen] = useState(false)
   const [toast, setToast] = useState<string | null>(null)
   const [query, setQuery] = useState('')
-  const [status, setStatus] = useState<DeviceStatus | 'all'>('all')
+  const [status, setStatus] = useState<OnlineFilter>('all')
   const [menuAnchor, setMenuAnchor] = useState<null | HTMLElement>(null)
-  const [menuDevice, setMenuDevice] = useState<Device | null>(null)
-  const [removeTarget, setRemoveTarget] = useState<Device | null>(null)
+  const [menuDevice, setMenuDevice] = useState<ApiDevice | null>(null)
+  const [removeTarget, setRemoveTarget] = useState<ApiDevice | null>(null)
+
+  const devices = devicesQuery.data ?? []
 
   const rows = useMemo(() => {
     const q = query.trim().toLowerCase()
     return devices.filter((d) => {
-      if (status !== 'all' && d.status !== status) return false
+      const st = deviceStatus(d)
+      if (status !== 'all' && st !== status) return false
       if (!q) return true
-      const hay = [d.name, d.id, d.location, d.model, d.firmware, d.ip, ...d.tags]
-        .join(' ')
-        .toLowerCase()
+      const hay = [d.name, d.id, d.location].join(' ').toLowerCase()
       return hay.includes(q)
     })
   }, [devices, query, status])
 
-  function openMenu(event: MouseEvent<HTMLElement>, device: Device) {
+  function openMenu(event: MouseEvent<HTMLElement>, device: ApiDevice) {
     event.stopPropagation()
     setMenuAnchor(event.currentTarget)
     setMenuDevice(device)
@@ -75,11 +89,17 @@ export function DevicesPage() {
     setMenuDevice(null)
   }
 
-  function runAction(label: string) {
+  async function runCommand(name: 'ping' | 'reboot') {
     if (!menuDevice) return
-    const name = menuDevice.name
+    const id = menuDevice.id
+    const label = menuDevice.name
     closeMenu()
-    setToast(`${label} · ${name}`)
+    try {
+      await commandMutation.mutateAsync({ deviceId: id, body: { name } })
+      setToast(`${name} sent · ${label}`)
+    } catch (err) {
+      setToast(err instanceof Error ? err.message : `Failed to send ${name}`)
+    }
   }
 
   return (
@@ -100,15 +120,23 @@ export function DevicesPage() {
           </Button>
         </Stack>
         <Typography variant="body2" color="text.secondary">
-          Fleet nodes — open a device for hardware detail, or use row actions.
+          Registered nodes from the admin API — open a device for readings and commands.
         </Typography>
       </Box>
+
+      {devicesQuery.isError && (
+        <Alert severity="error">
+          {devicesQuery.error instanceof Error
+            ? devicesQuery.error.message
+            : 'Failed to load devices'}
+        </Alert>
+      )}
 
       <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1.5}>
         <TextField
           size="small"
           label="Search"
-          placeholder="name, id, location, IP…"
+          placeholder="name, id, location…"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           sx={{ minWidth: 220, flex: 1 }}
@@ -118,40 +146,34 @@ export function DevicesPage() {
           <Select
             label="Status"
             value={status}
-            onChange={(e) => setStatus(e.target.value as DeviceStatus | 'all')}
+            onChange={(e) => setStatus(e.target.value as OnlineFilter)}
           >
-            {statuses.map((s) => (
-              <MenuItem key={s} value={s}>
-                {s === 'all' ? 'All statuses' : s}
-              </MenuItem>
-            ))}
+            <MenuItem value="all">All statuses</MenuItem>
+            <MenuItem value="online">online</MenuItem>
+            <MenuItem value="offline">offline</MenuItem>
           </Select>
         </FormControl>
       </Stack>
 
       <Paper variant="outlined" sx={{ overflow: 'hidden' }}>
         <Box sx={{ overflow: 'auto' }}>
-          <Table size="small">
-            <TableHead>
-              <TableRow>
-                <TableCell>Device</TableCell>
-                <TableCell>Status</TableCell>
-                <TableCell>Last seen</TableCell>
-                <TableCell align="right">Latency</TableCell>
-                <TableCell align="right">RSSI</TableCell>
-                <TableCell>Firmware</TableCell>
-                <TableCell align="right" sx={{ width: 56 }}>
-                  {/* actions */}
-                </TableCell>
-              </TableRow>
-            </TableHead>
-            <TableBody>
-              {rows.map((d) => {
-                const highPing =
-                  settings.highlightHighPing &&
-                  d.lastPingMs != null &&
-                  d.lastPingMs > settings.highPingMs
-                return (
+          {devicesQuery.isLoading ? (
+            <Box sx={{ display: 'flex', justifyContent: 'center', py: 6 }}>
+              <CircularProgress size={28} />
+            </Box>
+          ) : (
+            <Table size="small">
+              <TableHead>
+                <TableRow>
+                  <TableCell>Device</TableCell>
+                  <TableCell>Status</TableCell>
+                  <TableCell>Last seen</TableCell>
+                  <TableCell>Location</TableCell>
+                  <TableCell align="right" sx={{ width: 56 }} />
+                </TableRow>
+              </TableHead>
+              <TableBody>
+                {rows.map((d) => (
                   <TableRow
                     key={d.id}
                     hover
@@ -170,38 +192,14 @@ export function DevicesPage() {
                       >
                         {d.id}
                       </Typography>
-                      <Typography variant="caption" color="text.secondary" display="block">
-                        {d.model} · {d.location}
-                      </Typography>
                     </TableCell>
                     <TableCell>
-                      <StatusChip status={d.status} />
+                      <StatusChip status={deviceStatus(d)} />
                     </TableCell>
                     <TableCell sx={{ whiteSpace: 'nowrap' }}>
-                      <Typography variant="body2">{formatTime(d.lastSeenAt)}</Typography>
-                      <Typography variant="caption" color="text.secondary">
-                        up {formatUptime(d.uptimeHours)}
-                      </Typography>
+                      {d.last_seen_at ? formatTime(d.last_seen_at) : '—'}
                     </TableCell>
-                    <TableCell
-                      align="right"
-                      sx={{
-                        color: highPing ? 'error.main' : 'inherit',
-                        fontWeight: highPing ? 600 : 400,
-                        whiteSpace: 'nowrap',
-                      }}
-                    >
-                      {d.lastPingMs != null ? `${d.lastPingMs} ms` : 'timeout'}
-                    </TableCell>
-                    <TableCell align="right" sx={{ whiteSpace: 'nowrap' }}>
-                      {d.rssiDbm != null ? `${d.rssiDbm} dBm` : '—'}
-                    </TableCell>
-                    <TableCell sx={{ whiteSpace: 'nowrap' }}>
-                      <Typography variant="body2">v{d.firmware}</Typography>
-                      <Typography variant="caption" color="text.secondary">
-                        {d.firmwareChannel}
-                      </Typography>
-                    </TableCell>
+                    <TableCell>{d.location || '—'}</TableCell>
                     <TableCell align="right" onClick={(e) => e.stopPropagation()}>
                       <IconButton
                         size="small"
@@ -212,23 +210,25 @@ export function DevicesPage() {
                       </IconButton>
                     </TableCell>
                   </TableRow>
-                )
-              })}
-              {rows.length === 0 && (
-                <TableRow>
-                  <TableCell colSpan={7}>
-                    <Typography
-                      variant="body2"
-                      color="text.secondary"
-                      sx={{ py: 4, textAlign: 'center' }}
-                    >
-                      No devices match these filters.
-                    </Typography>
-                  </TableCell>
-                </TableRow>
-              )}
-            </TableBody>
-          </Table>
+                ))}
+                {rows.length === 0 && (
+                  <TableRow>
+                    <TableCell colSpan={5}>
+                      <Typography
+                        variant="body2"
+                        color="text.secondary"
+                        sx={{ py: 4, textAlign: 'center' }}
+                      >
+                        {devices.length === 0
+                          ? 'No devices registered yet.'
+                          : 'No devices match these filters.'}
+                      </Typography>
+                    </TableCell>
+                  </TableRow>
+                )}
+              </TableBody>
+            </Table>
+          )}
         </Box>
       </Paper>
 
@@ -257,16 +257,6 @@ export function DevicesPage() {
         </MenuItem>
         <MenuItem
           component={RouterLink}
-          to={menuDevice ? `/logs?device=${menuDevice.id}` : '/logs'}
-          onClick={closeMenu}
-        >
-          <ListItemIcon>
-            <ReceiptLongIcon fontSize="small" />
-          </ListItemIcon>
-          <ListItemText>View logs</ListItemText>
-        </MenuItem>
-        <MenuItem
-          component={RouterLink}
           to={menuDevice ? `/history?device=${menuDevice.id}` : '/history'}
           onClick={closeMenu}
         >
@@ -275,19 +265,13 @@ export function DevicesPage() {
           </ListItemIcon>
           <ListItemText>View history</ListItemText>
         </MenuItem>
-        <MenuItem
-          disabled={menuDevice?.status === 'offline'}
-          onClick={() => runAction('Ping queued')}
-        >
+        <MenuItem disabled={!menuDevice?.online} onClick={() => void runCommand('ping')}>
           <ListItemIcon>
             <NetworkPingIcon fontSize="small" />
           </ListItemIcon>
           <ListItemText>Ping now</ListItemText>
         </MenuItem>
-        <MenuItem
-          disabled={menuDevice?.status === 'offline'}
-          onClick={() => runAction('Reboot queued')}
-        >
+        <MenuItem disabled={!menuDevice?.online} onClick={() => void runCommand('reboot')}>
           <ListItemIcon>
             <RestartAltIcon fontSize="small" />
           </ListItemIcon>
@@ -312,8 +296,8 @@ export function DevicesPage() {
         <DialogTitle>Remove device?</DialogTitle>
         <DialogContent>
           <DialogContentText>
-            Remove <strong>{removeTarget?.name}</strong> ({removeTarget?.id}) from the fleet.
-            Beacons and alerts for this device will be dropped from the demo session.
+            Remove <strong>{removeTarget?.name}</strong> ({removeTarget?.id}) from the backend.
+            Weather readings for this device will be deleted.
           </DialogContentText>
         </DialogContent>
         <DialogActions>
@@ -323,11 +307,19 @@ export function DevicesPage() {
           <Button
             color="error"
             variant="contained"
+            disabled={deleteMutation.isPending}
             onClick={() => {
               if (!removeTarget) return
-              removeDevice(removeTarget.id)
-              setToast(`Removed ${removeTarget.name}`)
-              setRemoveTarget(null)
+              const target = removeTarget
+              deleteMutation.mutate(target.id, {
+                onSuccess: () => {
+                  setToast(`Removed ${target.name}`)
+                  setRemoveTarget(null)
+                },
+                onError: (err) => {
+                  setToast(err instanceof Error ? err.message : 'Failed to remove device')
+                },
+              })
             }}
           >
             Remove device

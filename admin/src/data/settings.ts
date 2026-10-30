@@ -1,6 +1,4 @@
 export type AppSettings = {
-  apiBaseUrl: string
-  apiKey: string
   temperatureUnit: 'c' | 'f'
   pressureUnit: 'hpa' | 'inhg'
   pingIntervalSec: number
@@ -20,8 +18,6 @@ export type AppSettings = {
 }
 
 export const defaultSettings: AppSettings = {
-  apiBaseUrl: 'http://localhost:8000',
-  apiKey: 'demo-key-weather-admin',
   temperatureUnit: 'c',
   pressureUnit: 'hpa',
   pingIntervalSec: 60,
