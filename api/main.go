@@ -4,30 +4,36 @@ import (
 	"log"
 	"os"
 
+	"github.com/gofiber/contrib/websocket"
 	"github.com/gofiber/fiber/v2"
 	"github.com/gofiber/fiber/v2/middleware/logger"
 	"github.com/gofiber/fiber/v2/middleware/recover"
 
-	"github.com/joho/godotenv"
+	"github.com/raiyan/weather-station/api/config"
 	"github.com/raiyan/weather-station/api/database"
-	_ "github.com/raiyan/weather-station/api/docs" // Import swagger docs
 	"github.com/raiyan/weather-station/api/handlers"
+	"github.com/raiyan/weather-station/api/handlers/admin"
+	"github.com/raiyan/weather-station/api/hub"
+	"github.com/raiyan/weather-station/api/middleware"
+	"github.com/raiyan/weather-station/api/ws"
 )
 
-// @title Weather Station API
-// @version 1.0
-// @description API for ESP32 Weather Station telemetry and retrieval.
-// @host localhost:8000
-// @securityDefinitions.apikey ApiKeyAuth
-// @in header
-// @name Authorization
 func main() {
-	if err := godotenv.Load(); err != nil {
-		log.Println("No .env file found, relying on system environment variables")
+	cfgPath := os.Getenv("CONFIG_PATH")
+	if cfgPath == "" {
+		cfgPath = "config.yaml"
+	}
+	cfg, err := config.Load(cfgPath)
+	if err != nil {
+		log.Fatalf("config: %v", err)
 	}
 
-	// Initialize database connection
-	database.ConnectDB()
+	database.ConnectDB(cfg.Database.URL)
+	defer database.Close()
+
+	deviceHub := hub.New()
+	wsHandler := &ws.Handler{Queries: database.DBQueries, Hub: deviceHub}
+	adminHandler := &admin.Handler{Queries: database.DBQueries, Hub: deviceHub}
 
 	app := fiber.New(fiber.Config{
 		ErrorHandler: func(c *fiber.Ctx, err error) error {
@@ -42,58 +48,49 @@ func main() {
 		},
 	})
 
-	// Middleware
 	app.Use(logger.New())
 	app.Use(recover.New())
 
-	// Health endpoint at root
 	app.Get("/health", handlers.HealthCheck)
 
-	// Serve the OpenAPI JSON file
 	app.Static("/swagger.json", "./docs/swagger.json")
-
-	// Serve Stoplight Elements UI
 	app.Get("/docs", func(c *fiber.Ctx) error {
 		c.Set("Content-Type", "text/html; charset=utf-8")
-		return c.SendString(`<!doctype html>
+		return c.SendString(docsHTML)
+	})
+
+	app.Use("/ws/devices", func(c *fiber.Ctx) error {
+		if websocket.IsWebSocketUpgrade(c) {
+			return c.Next()
+		}
+		return fiber.ErrUpgradeRequired
+	})
+	app.Get("/ws/devices", websocket.New(wsHandler.Handle))
+
+	adminGroup := app.Group("/api/v1/admin", middleware.AdminAuth(cfg.Admin.MasterPassword))
+	adminGroup.Post("/devices", adminHandler.CreateDevice)
+	adminGroup.Get("/devices", adminHandler.ListDevices)
+	adminGroup.Get("/devices/:id", adminHandler.GetDevice)
+	adminGroup.Delete("/devices/:id", adminHandler.DeleteDevice)
+	adminGroup.Get("/devices/:id/weather/live", adminHandler.GetLiveWeather)
+	adminGroup.Get("/devices/:id/weather/history", adminHandler.GetWeatherHistory)
+	adminGroup.Post("/devices/:id/commands", adminHandler.SendCommand)
+
+	log.Printf("Server starting on port %s", cfg.Server.Port)
+	log.Fatal(app.Listen(":" + cfg.Server.Port))
+}
+
+const docsHTML = `<!doctype html>
 <html lang="en">
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1, shrink-to-fit=no">
     <title>Weather Station API Docs</title>
-    <!-- Stoplight Elements Web Component -->
     <script src="https://unpkg.com/@stoplight/elements/web-components.min.js"></script>
     <link rel="stylesheet" href="https://unpkg.com/@stoplight/elements/styles.min.css">
-    <style>
-      body {
-        height: 100vh;
-        margin: 0;
-      }
-    </style>
+    <style>body { height: 100vh; margin: 0; }</style>
   </head>
   <body>
-    <elements-api
-      apiDescriptionUrl="/swagger.json"
-      router="hash"
-      layout="sidebar"
-    />
+    <elements-api apiDescriptionUrl="/swagger.json" router="hash" layout="sidebar"></elements-api>
   </body>
-</html>`)
-	})
-
-	// API Group
-	v1 := app.Group("/api/v1")
-
-	// Routes
-	v1.Post("/telemetry", handlers.UploadTelemetry)
-	v1.Get("/weather/live", handlers.GetLiveWeather)
-	v1.Get("/weather/history", handlers.GetWeatherHistory)
-
-	// Start server
-	port := os.Getenv("PORT")
-	if port == "" {
-		port = "8000"
-	}
-	log.Printf("Server starting on port %s", port)
-	log.Fatal(app.Listen(":" + port))
-}
+</html>`
