@@ -3,28 +3,13 @@
 #include <Wire.h>
 #include <WiFi.h>
 
-// ------------------------------------------------------------------
-// Wi-Fi credentials -- EDIT THESE TWO LINES with your network, then flash.
-// ------------------------------------------------------------------
-const char *WIFI_SSID     = "YOUR_WIFI_NAME";
-const char *WIFI_PASSWORD = "YOUR_WIFI_PASSWORD";
-// ------------------------------------------------------------------
-
-// ------------------------------------------------------------------
-// Cloud/API endpoint for the latency check (HTTPS).
-// ------------------------------------------------------------------
-const char *CLOUD_HOST = "api.weather.raiyansarker.com";
-const uint16_t CLOUD_PORT = 443;
-// ------------------------------------------------------------------
+#include "config.h"
 
 // I2C OLED display
 U8G2_SH1106_128X64_NONAME_F_HW_I2C display(
     U8G2_R0,
     U8X8_PIN_NONE
 );
-
-const unsigned long DISPLAY_UPDATE_MS = 1000;  // refresh display every second
-const unsigned long SCREEN_DWELL_MS  = 5000;  // time each screen stays visible
 
 // ---- Screens ----
 enum ScreenId {
@@ -59,7 +44,6 @@ void updateSensorReadings() {
 // replace this once the device talks to the cloud for real.
 long pingMs = -1;  // latest round-trip in ms, -1 = unknown/unreachable
 unsigned long lastPing = 0;
-const unsigned long PING_INTERVAL_MS = 10000;  // probe every 10 s
 
 void probeCloudPing() {
     WiFiClient client;
