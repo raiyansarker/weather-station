@@ -55,6 +55,64 @@ void OledDisplay::show(const UiPage &page) {
     _u8g2.clearBuffer();
     drawHeader(page);
 
+    switch (page.layout) {
+        case UI_LAYOUT_SENSORS:
+            drawSensorsLayout(page);
+            break;
+        case UI_LAYOUT_NETWORK:
+            drawNetworkLayout(page);
+            break;
+        case UI_LAYOUT_DEVICE:
+            drawDeviceLayout(page);
+            break;
+        default:
+            drawAutoLayout(page);
+            break;
+    }
+
+    _u8g2.sendBuffer();
+}
+
+// ---- Hand-tuned layouts (the original look) ----
+
+void OledDisplay::drawSensorsLayout(const UiPage &page) {
+    // Big temperature, humidity and pressure underneath
+    _u8g2.setFont(u8g2_font_ncenB18_te);
+    _u8g2.drawUTF8(0, 36, page.rows[0].text);
+
+    _u8g2.setFont(u8g2_font_6x10_tr);
+    _u8g2.drawStr(0, 50, page.rows[1].text);
+    _u8g2.drawStr(0, 63, page.rows[2].text);
+}
+
+void OledDisplay::drawNetworkLayout(const UiPage &page) {
+    // Network name
+    _u8g2.setFont(u8g2_font_6x10_tr);
+    _u8g2.drawStr(0, 23, page.rows[0].text);
+
+    // Signal strength, big, with bars at the right
+    _u8g2.setFont(u8g2_font_ncenB14_tr);
+    _u8g2.drawStr(0, 44, page.rows[1].text);
+    if (page.signalBars >= 0)
+        drawSignalBars(100, 28, page.signalBars);
+
+    // Address info and cloud latency
+    _u8g2.setFont(u8g2_font_5x7_tr);
+    _u8g2.drawStr(0, 54, page.rows[2].text);
+    _u8g2.drawStr(0, 63, page.rows[3].text);
+}
+
+void OledDisplay::drawDeviceLayout(const UiPage &page) {
+    _u8g2.setFont(u8g2_font_6x10_tr);
+    _u8g2.drawStr(0, 24, page.rows[0].text);
+    _u8g2.drawStr(0, 37, page.rows[1].text);
+    _u8g2.drawStr(0, 50, page.rows[2].text);
+    _u8g2.drawStr(0, 63, page.rows[3].text);
+}
+
+// ---- Generic fallback for pages without a tuned layout ----
+
+void OledDisplay::drawAutoLayout(const UiPage &page) {
     // Layout: small rows 12 px apart (9 when tight), emphasis row 22 px.
     bool hasEmphasis = false;
     for (int i = 0; i < page.rowCount; i++)
@@ -91,8 +149,6 @@ void OledDisplay::show(const UiPage &page) {
     // Signal bars sit at the right edge of the emphasized row
     if (page.signalBars >= 0 && emphasisTop >= 0)
         drawSignalBars(100, emphasisTop + 1, page.signalBars);
-
-    _u8g2.sendBuffer();
 }
 
 void OledDisplay::showConnecting(const char *ssid, int dots) {

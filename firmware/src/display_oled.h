@@ -15,6 +15,10 @@ class OledDisplay : public DisplayBackend {
   private:
     void drawHeader(const UiPage &page);
     void drawSignalBars(int x, int y, int bars);
+    void drawSensorsLayout(const UiPage &page);
+    void drawNetworkLayout(const UiPage &page);
+    void drawDeviceLayout(const UiPage &page);
+    void drawAutoLayout(const UiPage &page);
 
     U8G2_SH1106_128X64_NONAME_F_HW_I2C _u8g2;
 };

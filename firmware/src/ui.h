@@ -2,6 +2,15 @@
 
 #define UI_MAX_ROWS 4
 
+// Layout hint: a backend may hand-tune how a known page type is
+// arranged; UI_LAYOUT_DEFAULT is auto-arranged.
+enum UiLayout {
+    UI_LAYOUT_DEFAULT,
+    UI_LAYOUT_SENSORS,
+    UI_LAYOUT_NETWORK,
+    UI_LAYOUT_DEVICE,
+};
+
 // Portable screen description. Backends decide how to present it: the
 // graphical OLED draws it with fonts, bars and an inverse header; a
 // character LCD maps rows to its lines. New display = new backend.
@@ -12,6 +21,7 @@ struct UiRow {
 
 struct UiPage {
     const char *title = "";
+    UiLayout layout = UI_LAYOUT_DEFAULT;
     int signalBars = -1;  // -1 = none, else 0-4
     int index = 0;         // position in the rotation, for page indicators
     int count = 1;

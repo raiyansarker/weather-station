@@ -21,6 +21,7 @@ void setRow(UiRow &row, bool emphasis, const char *fmt, ...) {
 
 void buildSensors(UiPage &page) {
     page.title = "SENSORS";
+    page.layout = UI_LAYOUT_SENSORS;
     setRow(page.rows[0], true, "%.1f °C", sensorsTemperatureC());
     setRow(page.rows[1], false, "HUM %.1f %%", sensorsHumidityPct());
     setRow(page.rows[2], false, "PRS %.1f hPa", sensorsPressureHpa());
@@ -29,6 +30,7 @@ void buildSensors(UiPage &page) {
 
 void buildNetwork(UiPage &page) {
     page.title = "NETWORK";
+    page.layout = UI_LAYOUT_NETWORK;
     long rssi = wifiRssi();
     page.signalBars = uiRssiToBars(rssi);
     setRow(page.rows[0], false, "%s", WIFI_SSID);
@@ -44,6 +46,7 @@ void buildNetwork(UiPage &page) {
 
 void buildDevice(UiPage &page) {
     page.title = "DEVICE";
+    page.layout = UI_LAYOUT_DEVICE;
     unsigned long up = telemetryUptimeSec();
     setRow(page.rows[0], false, "UP %lud %02lu:%02lu:%02lu",
            up / 86400, (up % 86400) / 3600, (up % 3600) / 60, up % 60);
