@@ -1,91 +1,69 @@
 #include <Arduino.h>
+#include <stdarg.h>
 
 #include "screens.h"
 #include "config.h"
-#include "display.h"
+#include "ui.h"
 #include "wifi_link.h"
 #include "sensors.h"
 #include "telemetry.h"
 
 namespace {
 
-void drawSensors() {
-    char line[24];
-
-    // Big temperature reading
-    display.setFont(u8g2_font_ncenB18_te);
-    snprintf(line, sizeof(line), "%.1f °C", sensorsTemperatureC());
-    display.drawUTF8(0, 36, line);
-
-    // Humidity (AHT20) and pressure (BMP280)
-    display.setFont(u8g2_font_6x10_tr);
-    snprintf(line, sizeof(line), "HUM %.1f %%", sensorsHumidityPct());
-    display.drawStr(0, 50, line);
-    snprintf(line, sizeof(line), "PRS %.1f hPa", sensorsPressureHpa());
-    display.drawStr(0, 63, line);
+// printf-style row filler; text is truncated to the row buffer
+void setRow(UiRow &row, bool emphasis, const char *fmt, ...) {
+    va_list args;
+    va_start(args, fmt);
+    vsnprintf(row.text, sizeof(row.text), fmt, args);
+    va_end(args);
+    row.emphasis = emphasis;
 }
 
-void drawNetwork() {
-    char line[20];
+void buildSensors(UiPage &page) {
+    page.title = "SENSORS";
+    setRow(page.rows[0], true, "%.1f °C", sensorsTemperatureC());
+    setRow(page.rows[1], false, "HUM %.1f %%", sensorsHumidityPct());
+    setRow(page.rows[2], false, "PRS %.1f hPa", sensorsPressureHpa());
+    page.rowCount = 3;
+}
 
-    // Network name
-    display.setFont(u8g2_font_6x10_tr);
-    display.drawStr(0, 23, WIFI_SSID);
-
-    // Signal strength, big, with bars at the right
+void buildNetwork(UiPage &page) {
+    page.title = "NETWORK";
     long rssi = wifiRssi();
-    snprintf(line, sizeof(line), "%ld dBm", rssi);
-    display.setFont(u8g2_font_ncenB14_tr);
-    display.drawStr(0, 44, line);
-    drawSignalBars(100, 28, rssiToBars(rssi));
-
-    // Address info and cloud latency
-    display.setFont(u8g2_font_5x7_tr);
-    snprintf(line, sizeof(line), "IP %s", wifiLocalIp().toString().c_str());
-    display.drawStr(0, 54, line);
+    page.signalBars = uiRssiToBars(rssi);
+    setRow(page.rows[0], false, "%s", WIFI_SSID);
+    setRow(page.rows[1], true, "%ld dBm", rssi);
+    setRow(page.rows[2], false, "IP %s", wifiLocalIp().toString().c_str());
     long ping = wifiPingMs();
     if (ping >= 0)
-        snprintf(line, sizeof(line), "PING %ld ms", ping);
+        setRow(page.rows[3], false, "PING %ld ms", ping);
     else
-        snprintf(line, sizeof(line), "PING --");
-    display.drawStr(0, 63, line);
+        setRow(page.rows[3], false, "PING --");
+    page.rowCount = 4;
 }
 
-void drawDevice() {
-    char line[24];
-
-    display.setFont(u8g2_font_6x10_tr);
-
-    // Uptime since boot
+void buildDevice(UiPage &page) {
+    page.title = "DEVICE";
     unsigned long up = telemetryUptimeSec();
-    snprintf(line, sizeof(line), "UP %lud %02lu:%02lu:%02lu",
-             up / 86400, (up % 86400) / 3600, (up % 3600) / 60, up % 60);
-    display.drawStr(0, 24, line);
-
-    // Heap usage: free out of total
-    snprintf(line, sizeof(line), "RAM %u/%u KB",
-             telemetryFreeHeapKb(), telemetryHeapSizeKb());
-    display.drawStr(0, 37, line);
-
-    // Lowest free heap seen since boot
-    snprintf(line, sizeof(line), "MIN FREE %u KB", telemetryMinFreeHeapKb());
-    display.drawStr(0, 50, line);
-
-    // CPU frequency and chip temperature
-    snprintf(line, sizeof(line), "CPU %uMHz %dC", telemetryCpuMhz(), telemetryChipTempC());
-    display.drawStr(0, 63, line);
+    setRow(page.rows[0], false, "UP %lud %02lu:%02lu:%02lu",
+           up / 86400, (up % 86400) / 3600, (up % 3600) / 60, up % 60);
+    setRow(page.rows[1], false, "RAM %u/%u KB",
+           telemetryFreeHeapKb(), telemetryHeapSizeKb());
+    setRow(page.rows[2], false, "MIN FREE %u KB", telemetryMinFreeHeapKb());
+    setRow(page.rows[3], false, "CPU %uMHz %dC", telemetryCpuMhz(), telemetryChipTempC());
+    page.rowCount = 4;
 }
 
 struct Screen {
     const char *title;
-    void (*draw)();
+    void (*build)(UiPage &);
 };
 
 // Adding a screen = one entry here.
 const Screen SCREENS[] = {
-    {"SENSORS", drawSensors},
-    {"NETWORK", drawNetwork},
-    {"DEVICE",  drawDevice},
+    {"SENSORS", buildSensors},
+    {"NETWORK", buildNetwork},
+    {"DEVICE",  buildDevice},
 };
 
 const int SCREEN_COUNT = sizeof(SCREENS) / sizeof(SCREENS[0]);
@@ -107,25 +85,14 @@ void screensAdvanceIfDue() {
 }
 
 void screensDraw() {
-    display.clearBuffer();
+    UiPage page = {};
     const Screen &s = SCREENS[currentScreen];
-    drawHeader(s.title, currentScreen, SCREEN_COUNT);
-    s.draw();
+    s.build(page);
+    page.index = currentScreen;
+    page.count = SCREEN_COUNT;
+    display().show(page);
 }
 
 void screensDrawConnecting() {
-    display.clearBuffer();
-
-    display.setFont(u8g2_font_6x10_tr);
-    display.drawStr(0, 10, "Connecting to:");
-
-    display.setFont(u8g2_font_ncenB14_tr);
-    display.drawStr(0, 32, WIFI_SSID);
-
-    // Animated dots so you can see it is alive
-    display.setFont(u8g2_font_6x10_tr);
-    int dots = (millis() / 400) % 4;
-    char buf[8] = {0};
-    for (int i = 0; i < dots; i++) buf[i] = '.';
-    display.drawStr(0, 55, buf);
+    display().showConnecting(WIFI_SSID, (millis() / 400) % 4);
 }

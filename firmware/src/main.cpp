@@ -1,7 +1,7 @@
 #include <Arduino.h>
 
 #include "config.h"
-#include "display.h"
+#include "ui.h"
 #include "wifi_link.h"
 #include "screens.h"
 #include "sensors.h"
@@ -13,14 +13,13 @@ bool wasConnected = false;
 void setup() {
     Serial.begin(115200);
 
-    displaySetup();
+    display().init();
 
     // Connect to Wi-Fi (station mode); auto-reconnect if the link drops
     wifiConnect();
 
     // Show the connecting screen right away
     screensDrawConnecting();
-    display.sendBuffer();
 }
 
 void loop() {
@@ -58,6 +57,4 @@ void loop() {
         Serial.print(wifiRssi());
         Serial.println(" dBm");
     }
-
-    display.sendBuffer();
 }
