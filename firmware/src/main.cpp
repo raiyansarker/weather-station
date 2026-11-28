@@ -17,6 +17,19 @@ U8G2_SH1106_128X64_NONAME_F_HW_I2C display(
 );
 
 const unsigned long DISPLAY_UPDATE_MS = 1000;  // refresh display every second
+const unsigned long SCREEN_DWELL_MS  = 5000;  // time each screen stays visible
+
+// ---- Screens ----
+enum ScreenId {
+    SCREEN_SENSORS = 0,
+    SCREEN_NETWORK = 1,
+    SCREEN_DEVICE  = 2,
+    SCREEN_COUNT    = 3
+};
+
+int currentScreen = SCREEN_SENSORS;
+unsigned long lastSwitch = 0;
+
 unsigned long lastUpdate = 0;
 bool wasConnected = false;
 
@@ -45,6 +58,20 @@ void drawSignalBars(int x, int y, int bars) {
     }
 }
 
+// Title bar: screen name on the left, page dots on the right
+void drawHeader(const char *title) {
+    display.setFont(u8g2_font_6x10_tr);
+    display.drawStr(0, 10, title);
+
+    for (int i = 0; i < SCREEN_COUNT; i++) {
+        int cx = 108 + i * 9;  // dots at x = 108, 117, 126
+        if (i == currentScreen)
+            display.drawDisc(cx, 6, 2);
+        else
+            display.drawCircle(cx, 6, 2);
+    }
+}
+
 void drawConnectingScreen() {
     display.clearBuffer();
 
@@ -62,29 +89,21 @@ void drawConnectingScreen() {
     display.drawStr(0, 55, buf);
 }
 
-void drawConnectedScreen() {
-    long rssi = WiFi.RSSI();
-    int bars = rssiToBars(rssi);
-
-    char rssiStr[16];
-    snprintf(rssiStr, sizeof(rssiStr), "%ld dBm", rssi);
-
+// Draw the current screen (filled in one feature at a time)
+void drawCurrentScreen() {
     display.clearBuffer();
 
-    // Top: network name
-    display.setFont(u8g2_font_6x10_tr);
-    display.drawStr(0, 10, WIFI_SSID);
-
-    // Top-right: signal-strength bars
-    drawSignalBars(102, 0, bars);
-
-    // Middle: big signal-strength number
-    display.setFont(u8g2_font_ncenB18_tr);
-    display.drawStr(0, 44, rssiStr);
-
-    // Bottom: device IP address
-    display.setFont(u8g2_font_6x10_tr);
-    display.drawStr(0, 62, WiFi.localIP().toString().c_str());
+    switch (currentScreen) {
+        case SCREEN_SENSORS:
+            drawHeader("SENSORS");
+            break;
+        case SCREEN_NETWORK:
+            drawHeader("NETWORK");
+            break;
+        case SCREEN_DEVICE:
+            drawHeader("DEVICE");
+            break;
+    }
 }
 
 void setup() {
@@ -115,24 +134,33 @@ void loop() {
 
     bool connected = WiFi.status() == WL_CONNECTED;
 
-    if (connected) {
-        drawConnectedScreen();
-
-        if (!wasConnected) {
-            Serial.print("Connected! IP: ");
-            Serial.println(WiFi.localIP());
-            wasConnected = true;
-        }
-        Serial.print("RSSI: ");
-        Serial.print(WiFi.RSSI());
-        Serial.println(" dBm");
-    } else {
+    if (!connected) {
         drawConnectingScreen();
 
         if (wasConnected) {
             Serial.println("Wi-Fi connection lost, reconnecting...");
             wasConnected = false;
         }
+    } else {
+        if (!wasConnected) {
+            Serial.print("Connected! IP: ");
+            Serial.println(WiFi.localIP());
+            wasConnected = true;
+            lastSwitch = millis();  // start on the first screen
+            currentScreen = SCREEN_SENSORS;
+        }
+
+        // Rotate to the next screen when the dwell time is up
+        if (millis() - lastSwitch >= SCREEN_DWELL_MS) {
+            lastSwitch = millis();
+            currentScreen = (currentScreen + 1) % SCREEN_COUNT;
+        }
+
+        drawCurrentScreen();
+
+        Serial.print("RSSI: ");
+        Serial.print(WiFi.RSSI());
+        Serial.println(" dBm");
     }
 
     display.sendBuffer();
