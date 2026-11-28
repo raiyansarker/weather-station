@@ -16,24 +16,17 @@ void OledDisplay::init() {
 }
 
 void OledDisplay::drawHeader(const UiPage &page) {
-    // Solid bar with inverted ink: on a monochrome panel this is the
-    // equivalent of a colored title strip.
-    _u8g2.setDrawColor(1);
-    _u8g2.drawBox(0, 0, 128, 12);
-
-    _u8g2.setDrawColor(0);  // inverted ink inside the bar
+    // Plain title on the left, page dots on the right
     _u8g2.setFont(u8g2_font_6x10_tr);
-    _u8g2.drawStr(2, 9, page.title);
+    _u8g2.drawStr(0, 10, page.title);
 
     for (int i = 0; i < page.count; i++) {
         int cx = 126 - (page.count - 1 - i) * 9;  // right-aligned dots
         if (i == page.index)
-            _u8g2.drawDisc(cx, 6, 2);
+            _u8g2.drawDisc(cx, 6, 2);   // filled = current screen
         else
             _u8g2.drawCircle(cx, 6, 2);
     }
-
-    _u8g2.setDrawColor(1);  // back to normal ink
 }
 
 void OledDisplay::drawSignalBars(int x, int y, int bars) {
