@@ -1,15 +1,8 @@
 #include <Arduino.h>
-#include <U8g2lib.h>
-#include <Wire.h>
 #include <WiFi.h>
 
 #include "config.h"
-
-// I2C OLED display
-U8G2_SH1106_128X64_NONAME_F_HW_I2C display(
-    U8G2_R0,
-    U8X8_PIN_NONE
-);
+#include "display.h"
 
 // ---- Screens ----
 enum ScreenId {
@@ -60,45 +53,6 @@ void probeCloudPing() {
         Serial.printf("Cloud ping: unreachable (%s:%u)\n", CLOUD_HOST, CLOUD_PORT);
 }
 
-// Map RSSI (dBm) to 0-4 signal bars
-int rssiToBars(long rssi) {
-    if (rssi <= -100) return 0;
-    if (rssi > -55) return 4;  // excellent
-    if (rssi > -67) return 3;  // good
-    if (rssi > -75) return 2;  // fair
-    return 1;                  // weak
-}
-
-// Draw 0-4 signal-strength bars, bottom-aligned, in a 26x20 box at (x, y)
-void drawSignalBars(int x, int y, int bars) {
-    const int barWidth = 5, gap = 2;
-    const int heights[4] = {5, 9, 13, 17};
-
-    for (int i = 0; i < 4; i++) {
-        int bx = x + i * (barWidth + gap);
-        int bh = heights[i];
-        int by = y + 20 - bh;
-        if (i < bars)
-            display.drawBox(bx, by, barWidth, bh);    // filled = active bar
-        else
-            display.drawFrame(bx, by, barWidth, bh);  // outline = inactive bar
-    }
-}
-
-// Title bar: screen name on the left, page dots on the right
-void drawHeader(const char *title) {
-    display.setFont(u8g2_font_6x10_tr);
-    display.drawStr(0, 10, title);
-
-    for (int i = 0; i < SCREEN_COUNT; i++) {
-        int cx = 108 + i * 9;  // dots at x = 108, 117, 126
-        if (i == currentScreen)
-            display.drawDisc(cx, 6, 2);
-        else
-            display.drawCircle(cx, 6, 2);
-    }
-}
-
 void drawConnectingScreen() {
     display.clearBuffer();
 
@@ -122,7 +76,7 @@ void drawCurrentScreen() {
 
     switch (currentScreen) {
         case SCREEN_SENSORS:
-            drawHeader("SENSORS");
+            drawHeader("SENSORS", currentScreen, SCREEN_COUNT);
 
             {
                 char line[24];
@@ -141,7 +95,7 @@ void drawCurrentScreen() {
             }
             break;
         case SCREEN_NETWORK: {
-            drawHeader("NETWORK");
+            drawHeader("NETWORK", currentScreen, SCREEN_COUNT);
 
             char line[20];
 
@@ -168,7 +122,7 @@ void drawCurrentScreen() {
             break;
         }
         case SCREEN_DEVICE: {
-            drawHeader("DEVICE");
+            drawHeader("DEVICE", currentScreen, SCREEN_COUNT);
 
             char line[24];
 
@@ -203,11 +157,7 @@ void drawCurrentScreen() {
 void setup() {
     Serial.begin(115200);
 
-    // Initialize I2C
-    Wire.begin(22, 21);
-
-    // Initialize display
-    display.begin();
+    displaySetup();
 
     // Connect to Wi-Fi (station mode); auto-reconnect if the link drops
     WiFi.mode(WIFI_STA);
