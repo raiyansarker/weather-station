@@ -12,8 +12,14 @@ void displaySetup() {
 }
 
 void drawHeader(const char *title, int page, int pageCount) {
+    // Solid bar with inverted ink: on a monochrome panel this is the
+    // equivalent of a colored title strip.
+    display.setDrawColor(1);
+    display.drawBox(0, 0, 128, 12);
+
+    display.setDrawColor(0);  // inverted ink inside the bar
     display.setFont(u8g2_font_6x10_tr);
-    display.drawStr(0, 10, title);
+    display.drawStr(2, 9, title);
 
     for (int i = 0; i < pageCount; i++) {
         int cx = 126 - (pageCount - 1 - i) * 9;  // right-aligned dots
@@ -22,6 +28,8 @@ void drawHeader(const char *title, int page, int pageCount) {
         else
             display.drawCircle(cx, 6, 2);
     }
+
+    display.setDrawColor(1);  // back to normal ink
 }
 
 int rssiToBars(long rssi) {
