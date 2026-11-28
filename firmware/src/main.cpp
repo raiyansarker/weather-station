@@ -11,11 +11,10 @@ const char *WIFI_PASSWORD = "YOUR_WIFI_PASSWORD";
 // ------------------------------------------------------------------
 
 // ------------------------------------------------------------------
-// Cloud/API endpoint for the latency check. Point this at your Go API
-// server (config.example.yaml listens on port 8000).
+// Cloud/API endpoint for the latency check (HTTPS).
 // ------------------------------------------------------------------
-const char *CLOUD_HOST = "192.168.1.10";  // TODO: your API server's LAN IP
-const uint16_t CLOUD_PORT = 8000;
+const char *CLOUD_HOST = "api.weather.raiyansarker.com";
+const uint16_t CLOUD_PORT = 443;
 // ------------------------------------------------------------------
 
 // I2C OLED display
@@ -55,8 +54,9 @@ void updateSensorReadings() {
 }
 
 // ---- Cloud ping ----
-// Measures the TCP handshake round-trip to the API server; the WebSocket
-// heartbeat will replace this once the device talks to the cloud for real.
+// Measures the round-trip to the API server (DNS + TCP handshake; TLS is
+// skipped since only latency matters). The WebSocket heartbeat will
+// replace this once the device talks to the cloud for real.
 long pingMs = -1;  // latest round-trip in ms, -1 = unknown/unreachable
 unsigned long lastPing = 0;
 const unsigned long PING_INTERVAL_MS = 10000;  // probe every 10 s
