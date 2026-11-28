@@ -35,3 +35,5 @@ constexpr unsigned long TICK_MS            = 5000;
 constexpr unsigned long DISPLAY_UPDATE_MS = TICK_MS;
 constexpr unsigned long SCREEN_DWELL_MS   = TICK_MS;
 constexpr unsigned long PING_INTERVAL_MS  = TICK_MS;
+// While connecting the screen redraws fast so the dots animate
+constexpr unsigned long CONNECTING_UPDATE_MS = 400;

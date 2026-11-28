@@ -23,7 +23,11 @@ void setup() {
 }
 
 void loop() {
-    if (millis() - lastUpdate < DISPLAY_UPDATE_MS) return;
+    // Connected: the normal 5 s cadence. Connecting: redraw fast so the
+    // dots animate and the screen never looks frozen.
+    unsigned long interval =
+        wifiConnected() ? DISPLAY_UPDATE_MS : CONNECTING_UPDATE_MS;
+    if (millis() - lastUpdate < interval) return;
     lastUpdate = millis();
 
     if (!wifiConnected()) {
