@@ -183,9 +183,36 @@ void drawCurrentScreen() {
             display.drawStr(0, 63, line);
             break;
         }
-        case SCREEN_DEVICE:
+        case SCREEN_DEVICE: {
             drawHeader("DEVICE");
+
+            char line[24];
+
+            display.setFont(u8g2_font_6x10_tr);
+
+            // Uptime since boot
+            unsigned long up = millis() / 1000;
+            snprintf(line, sizeof(line), "UP %lud %02lu:%02lu:%02lu",
+                     up / 86400, (up % 86400) / 3600, (up % 3600) / 60, up % 60);
+            display.drawStr(0, 24, line);
+
+            // Heap usage: free out of total
+            snprintf(line, sizeof(line), "RAM %u/%u KB",
+                     (unsigned)(ESP.getFreeHeap() / 1024),
+                     (unsigned)(ESP.getHeapSize() / 1024));
+            display.drawStr(0, 37, line);
+
+            // Lowest free heap seen since boot
+            snprintf(line, sizeof(line), "MIN FREE %u KB",
+                     (unsigned)(ESP.getMinFreeHeap() / 1024));
+            display.drawStr(0, 50, line);
+
+            // CPU frequency and chip temperature
+            snprintf(line, sizeof(line), "CPU %uMHz %dC",
+                     (unsigned)getCpuFrequencyMhz(), (int)temperatureRead());
+            display.drawStr(0, 63, line);
             break;
+        }
     }
 }
 
