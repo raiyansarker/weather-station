@@ -12,7 +12,7 @@ bool wasConnected = false;
 void setup() {
     Serial.begin(115200);
 
-    display().init();
+    displayInit();
 
     // Connect to Wi-Fi (station mode); auto-reconnect if the link drops.
     // This also starts the background cloud-ping task.

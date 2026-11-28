@@ -93,9 +93,9 @@ void screensDraw() {
     s.build(page);
     page.index = currentScreen;
     page.count = SCREEN_COUNT;
-    display().show(page);
+    displayShow(page);
 }
 
 void screensDrawConnecting() {
-    display().showConnecting(WIFI_SSID, (millis() / 400) % 4);
+    displayShowConnecting(WIFI_SSID, (millis() / 400) % 4);
 }

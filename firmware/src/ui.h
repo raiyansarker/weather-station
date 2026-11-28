@@ -1,5 +1,7 @@
 #pragma once
 
+#include <stdint.h>
+
 #define UI_MAX_ROWS 4
 
 // Layout hint: a backend may hand-tune how a known page type is
@@ -11,35 +13,29 @@ enum UiLayout {
     UI_LAYOUT_DEVICE,
 };
 
-// Portable screen description. Backends decide how to present it: the
-// graphical OLED draws it with fonts, bars and an inverse header; a
-// character LCD maps rows to its lines. New display = new backend.
+// Portable screen description: what to show, not how. The display
+// backend decides presentation; a new display = a new backend file.
 struct UiRow {
     char text[20];
-    bool emphasis = false;  // render prominently where the backend supports it
+    bool emphasis = false;  // render prominently where supported
 };
 
 struct UiPage {
     const char *title = "";
     UiLayout layout = UI_LAYOUT_DEFAULT;
     int signalBars = -1;  // -1 = none, else 0-4
-    int index = 0;         // position in the rotation, for page indicators
+    int index = 0;        // position in the rotation, for page indicators
     int count = 1;
     UiRow rows[UI_MAX_ROWS];
     int rowCount = 0;
 };
 
-// One backend per display model, selected by DISPLAY_MODEL in config.h.
-class DisplayBackend {
-  public:
-    virtual ~DisplayBackend() {}
-    virtual void init() = 0;
-    virtual void show(const UiPage &page) = 0;  // render + present
-    virtual void showConnecting(const char *ssid, int dots) = 0;
-};
-
-// The backend selected by DISPLAY_MODEL in config.h
-DisplayBackend &display();
+// Display backend interface: one implementation per display model
+// (currently display_oled.cpp). Swap displays by swapping the
+// backend file that defines these.
+void displayInit();
+void displayShow(const UiPage &page);  // render + present
+void displayShowConnecting(const char *ssid, int dots);
 
 // Map RSSI (dBm) to 0-4 signal bars
 inline int uiRssiToBars(long rssi) {
