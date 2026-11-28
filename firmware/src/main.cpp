@@ -126,9 +126,30 @@ void drawCurrentScreen() {
                 display.drawStr(0, 63, line);
             }
             break;
-        case SCREEN_NETWORK:
+        case SCREEN_NETWORK: {
             drawHeader("NETWORK");
+
+            char line[20];
+
+            // Network name
+            display.setFont(u8g2_font_6x10_tr);
+            display.drawStr(0, 23, WIFI_SSID);
+
+            // Signal strength, big, with bars at the right
+            long rssi = WiFi.RSSI();
+            snprintf(line, sizeof(line), "%ld dBm", rssi);
+            display.setFont(u8g2_font_ncenB14_tr);
+            display.drawStr(0, 44, line);
+            drawSignalBars(100, 28, rssiToBars(rssi));
+
+            // Address info
+            display.setFont(u8g2_font_5x7_tr);
+            snprintf(line, sizeof(line), "IP %s", WiFi.localIP().toString().c_str());
+            display.drawStr(0, 54, line);
+            snprintf(line, sizeof(line), "GW %s", WiFi.gatewayIP().toString().c_str());
+            display.drawStr(0, 63, line);
             break;
+        }
         case SCREEN_DEVICE:
             drawHeader("DEVICE");
             break;
