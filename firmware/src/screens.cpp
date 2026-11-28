@@ -22,6 +22,7 @@ void setRow(UiRow &row, bool emphasis, const char *fmt, ...) {
 void buildSensors(UiPage &page) {
     page.title = "SENSORS";
     page.layout = UI_LAYOUT_SENSORS;
+    page.signalBars = -1;
     setRow(page.rows[0], true, "%.1f °C", sensorsTemperatureC());
     setRow(page.rows[1], false, "HUM %.1f %%", sensorsHumidityPct());
     setRow(page.rows[2], false, "PRS %.1f hPa", sensorsPressureHpa());
@@ -47,6 +48,7 @@ void buildNetwork(UiPage &page) {
 void buildDevice(UiPage &page) {
     page.title = "DEVICE";
     page.layout = UI_LAYOUT_DEVICE;
+    page.signalBars = -1;
     unsigned long up = telemetryUptimeSec();
     setRow(page.rows[0], false, "UP %lud %02lu:%02lu:%02lu",
            up / 86400, (up % 86400) / 3600, (up % 3600) / 60, up % 60);
@@ -88,7 +90,7 @@ void screensAdvanceIfDue() {
 }
 
 void screensDraw() {
-    UiPage page = {};
+    UiPage page = {0};  // zeroed, C style; the builder sets every field
     const Screen &s = SCREENS[currentScreen];
     s.build(page);
     page.index = currentScreen;

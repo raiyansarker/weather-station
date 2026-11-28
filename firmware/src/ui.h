@@ -15,19 +15,20 @@ enum UiLayout {
 
 // Portable screen description: what to show, not how. The display
 // backend decides presentation; a new display = a new backend file.
+// Plain data, C style: the builder sets every field.
 struct UiRow {
     char text[20];
-    bool emphasis = false;  // render prominently where supported
+    bool emphasis;  // render prominently where supported
 };
 
 struct UiPage {
-    const char *title = "";
-    UiLayout layout = UI_LAYOUT_DEFAULT;
-    int signalBars = -1;  // -1 = none, else 0-4
-    int index = 0;        // position in the rotation, for page indicators
-    int count = 1;
+    const char *title;
+    UiLayout layout;
+    int signalBars;  // -1 = none, else 0-4
+    int index;       // position in the rotation, for page indicators
+    int count;
     UiRow rows[UI_MAX_ROWS];
-    int rowCount = 0;
+    int rowCount;
 };
 
 // Display backend interface: one implementation per display model

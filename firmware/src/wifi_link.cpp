@@ -3,8 +3,6 @@
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 
-#include <atomic>
-
 #include "wifi_link.h"
 #include "config.h"
 
@@ -32,7 +30,10 @@ IPAddress wifiLocalIp() { return WiFi.localIP(); }
 // Measures the round-trip to the API server (DNS + TCP handshake; TLS is
 // skipped since only latency matters). The WebSocket heartbeat will
 // replace this once the device talks to the cloud for real.
-static std::atomic<long> pingMs{-1};
+//
+// Plain volatile is enough on this target: an aligned 32-bit store cannot
+// tear, and the reader only ever wants the newest value. Classic C.
+static volatile long pingMs = -1;
 
 static void pingTask(void *) {
     for (;;) {
@@ -51,9 +52,9 @@ static void pingTask(void *) {
                 Serial.printf("Cloud ping: unreachable (%s:%u)\n",
                                CLOUD_HOST, (unsigned)CLOUD_PORT);
         }
-        pingMs.store(result);
+        pingMs = result;
         vTaskDelay(pdMS_TO_TICKS(PING_INTERVAL_MS));
     }
 }
 
-long wifiPingMs() { return pingMs.load(); }
+long wifiPingMs() { return pingMs; }
