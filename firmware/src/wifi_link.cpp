@@ -1,8 +1,14 @@
 #include <Arduino.h>
 #include <WiFi.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
+
+#include <atomic>
 
 #include "wifi_link.h"
 #include "config.h"
+
+static void pingTask(void *);
 
 void wifiConnect() {
     WiFi.mode(WIFI_STA);
@@ -11,6 +17,11 @@ void wifiConnect() {
 
     Serial.print("Connecting to Wi-Fi: ");
     Serial.println(WIFI_SSID);
+
+    // The ping probe lives on its own task: DNS + TCP can block for
+    // seconds when the cloud is slow or unreachable, and that must
+    // never stall the display loop.
+    xTaskCreate(pingTask, "cloud-ping", 4096, nullptr, 1, nullptr);
 }
 
 bool wifiConnected() { return WiFi.status() == WL_CONNECTED; }
@@ -21,21 +32,28 @@ IPAddress wifiLocalIp() { return WiFi.localIP(); }
 // Measures the round-trip to the API server (DNS + TCP handshake; TLS is
 // skipped since only latency matters). The WebSocket heartbeat will
 // replace this once the device talks to the cloud for real.
-static long pingMs = -1;
+static std::atomic<long> pingMs{-1};
 
-void wifiProbePing() {
-    WiFiClient client;
-    unsigned long t0 = micros();
-    bool ok = client.connect(CLOUD_HOST, CLOUD_PORT, 1500);  // 1.5 s timeout
-    unsigned long rttUs = micros() - t0;
-    client.stop();
+static void pingTask(void *) {
+    for (;;) {
+        long result = -1;
+        if (WiFi.status() == WL_CONNECTED) {
+            WiFiClient client;
+            unsigned long t0 = micros();
+            bool ok = client.connect(CLOUD_HOST, CLOUD_PORT, 1500);  // 1.5 s timeout
+            unsigned long rttUs = micros() - t0;
+            client.stop();
+            result = ok ? (long)(rttUs / 1000UL) : -1;
 
-    pingMs = ok ? (long)(rttUs / 1000UL) : -1;
-
-    if (ok)
-        Serial.printf("Cloud ping: %ld ms\n", pingMs);
-    else
-        Serial.printf("Cloud ping: unreachable (%s:%u)\n", CLOUD_HOST, CLOUD_PORT);
+            if (ok)
+                Serial.printf("Cloud ping: %ld ms\n", result);
+            else
+                Serial.printf("Cloud ping: unreachable (%s:%u)\n",
+                               CLOUD_HOST, (unsigned)CLOUD_PORT);
+        }
+        pingMs.store(result);
+        vTaskDelay(pdMS_TO_TICKS(PING_INTERVAL_MS));
+    }
 }
 
-long wifiPingMs() { return pingMs; }
+long wifiPingMs() { return pingMs.load(); }

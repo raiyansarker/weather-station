@@ -7,7 +7,6 @@
 #include "sensors.h"
 
 unsigned long lastUpdate = 0;
-unsigned long lastPing = 0;
 bool wasConnected = false;
 
 void setup() {
@@ -15,7 +14,8 @@ void setup() {
 
     display().init();
 
-    // Connect to Wi-Fi (station mode); auto-reconnect if the link drops
+    // Connect to Wi-Fi (station mode); auto-reconnect if the link drops.
+    // This also starts the background cloud-ping task.
     wifiConnect();
 
     // Show the connecting screen right away
@@ -43,12 +43,6 @@ void loop() {
 
         // Rotate to the next screen when the dwell time is up
         screensAdvanceIfDue();
-
-        // Probe the cloud endpoint on its own schedule (blocks up to 1.5 s)
-        if (millis() - lastPing >= PING_INTERVAL_MS) {
-            lastPing = millis();
-            wifiProbePing();
-        }
 
         sensorsUpdate();
         screensDraw();
