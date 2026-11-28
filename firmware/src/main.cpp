@@ -33,6 +33,19 @@ unsigned long lastSwitch = 0;
 unsigned long lastUpdate = 0;
 bool wasConnected = false;
 
+// ---- Sensor readings (dummy data until AHT20/BMP280 drivers are wired in) ----
+float tempC   = 23.5;    // temperature, measured by both AHT20 and BMP280
+float humPct  = 51.0;    // relative humidity, AHT20
+float presHpa = 1012.8;  // barometric pressure, BMP280
+
+// Slowly drifting values so the screen looks alive; replaced by real reads later
+void updateSensorReadings() {
+    float t = millis() / 1000.0f;
+    tempC   = 23.5   + 0.6f * sinf(t / 37.0f);
+    humPct  = 51.0f  + 4.0f  * sinf(t / 53.0f);
+    presHpa = 1012.8 + 1.5f  * sinf(t / 91.0f);
+}
+
 // Map RSSI (dBm) to 0-4 signal bars
 int rssiToBars(long rssi) {
     if (rssi <= -100) return 0;
@@ -96,6 +109,22 @@ void drawCurrentScreen() {
     switch (currentScreen) {
         case SCREEN_SENSORS:
             drawHeader("SENSORS");
+
+            {
+                char line[24];
+
+                // Big temperature reading
+                display.setFont(u8g2_font_ncenB18_te);
+                snprintf(line, sizeof(line), "%.1f °C", tempC);
+                display.drawUTF8(0, 36, line);
+
+                // Humidity (AHT20) and pressure (BMP280)
+                display.setFont(u8g2_font_6x10_tr);
+                snprintf(line, sizeof(line), "HUM %.1f %%", humPct);
+                display.drawStr(0, 50, line);
+                snprintf(line, sizeof(line), "PRS %.1f hPa", presHpa);
+                display.drawStr(0, 63, line);
+            }
             break;
         case SCREEN_NETWORK:
             drawHeader("NETWORK");
@@ -156,6 +185,7 @@ void loop() {
             currentScreen = (currentScreen + 1) % SCREEN_COUNT;
         }
 
+        updateSensorReadings();
         drawCurrentScreen();
 
         Serial.print("RSSI: ");
