@@ -21,11 +21,8 @@ constexpr int I2C_SDA = 22;
 constexpr int I2C_SCL = 21;
 
 // ---- Timing ----
-// One cadence for everything: every 5 s the data refreshes, the cloud is
-// probed and the next screen is shown.
-constexpr unsigned long TICK_MS            = 5000;
-constexpr unsigned long DISPLAY_UPDATE_MS = TICK_MS;
-constexpr unsigned long SCREEN_DWELL_MS   = TICK_MS;
-constexpr unsigned long PING_INTERVAL_MS  = TICK_MS;
+constexpr unsigned long DISPLAY_UPDATE_MS = 1000;  // live refresh of the visible screen
+constexpr unsigned long SCREEN_DWELL_MS  = 5000;  // time each screen stays up
+constexpr unsigned long PING_INTERVAL_MS  = 5000;  // background cloud ping cadence
 // While connecting the screen redraws fast so the dots animate
 constexpr unsigned long CONNECTING_UPDATE_MS = 400;
