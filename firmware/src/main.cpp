@@ -1,8 +1,8 @@
 #include <Arduino.h>
-#include <WiFi.h>
 
 #include "config.h"
 #include "display.h"
+#include "wifi_link.h"
 
 // ---- Screens ----
 enum ScreenId {
@@ -31,27 +31,8 @@ void updateSensorReadings() {
     presHpa = 1012.8 + 1.5f  * sinf(t / 91.0f);
 }
 
-// ---- Cloud ping ----
-// Measures the round-trip to the API server (DNS + TCP handshake; TLS is
-// skipped since only latency matters). The WebSocket heartbeat will
-// replace this once the device talks to the cloud for real.
-long pingMs = -1;  // latest round-trip in ms, -1 = unknown/unreachable
+// ---- Cloud ping scheduling ----
 unsigned long lastPing = 0;
-
-void probeCloudPing() {
-    WiFiClient client;
-    unsigned long t0 = micros();
-    bool ok = client.connect(CLOUD_HOST, CLOUD_PORT, 1500);  // 1.5 s timeout
-    unsigned long rttUs = micros() - t0;
-    client.stop();
-
-    pingMs = ok ? (long)(rttUs / 1000UL) : -1;
-
-    if (ok)
-        Serial.printf("Cloud ping: %ld ms\n", pingMs);
-    else
-        Serial.printf("Cloud ping: unreachable (%s:%u)\n", CLOUD_HOST, CLOUD_PORT);
-}
 
 void drawConnectingScreen() {
     display.clearBuffer();
@@ -104,7 +85,7 @@ void drawCurrentScreen() {
             display.drawStr(0, 23, WIFI_SSID);
 
             // Signal strength, big, with bars at the right
-            long rssi = WiFi.RSSI();
+            long rssi = wifiRssi();
             snprintf(line, sizeof(line), "%ld dBm", rssi);
             display.setFont(u8g2_font_ncenB14_tr);
             display.drawStr(0, 44, line);
@@ -112,10 +93,11 @@ void drawCurrentScreen() {
 
             // Address info and cloud latency
             display.setFont(u8g2_font_5x7_tr);
-            snprintf(line, sizeof(line), "IP %s", WiFi.localIP().toString().c_str());
+            snprintf(line, sizeof(line), "IP %s", wifiLocalIp().toString().c_str());
             display.drawStr(0, 54, line);
-            if (pingMs >= 0)
-                snprintf(line, sizeof(line), "PING %ld ms", pingMs);
+            long ping = wifiPingMs();
+            if (ping >= 0)
+                snprintf(line, sizeof(line), "PING %ld ms", ping);
             else
                 snprintf(line, sizeof(line), "PING --");
             display.drawStr(0, 63, line);
@@ -160,12 +142,7 @@ void setup() {
     displaySetup();
 
     // Connect to Wi-Fi (station mode); auto-reconnect if the link drops
-    WiFi.mode(WIFI_STA);
-    WiFi.setAutoReconnect(true);
-    WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
-
-    Serial.print("Connecting to Wi-Fi: ");
-    Serial.println(WIFI_SSID);
+    wifiConnect();
 
     // Show the connecting screen right away
     drawConnectingScreen();
@@ -176,7 +153,7 @@ void loop() {
     if (millis() - lastUpdate < DISPLAY_UPDATE_MS) return;
     lastUpdate = millis();
 
-    bool connected = WiFi.status() == WL_CONNECTED;
+    bool connected = wifiConnected();
 
     if (!connected) {
         drawConnectingScreen();
@@ -188,7 +165,7 @@ void loop() {
     } else {
         if (!wasConnected) {
             Serial.print("Connected! IP: ");
-            Serial.println(WiFi.localIP());
+            Serial.println(wifiLocalIp());
             wasConnected = true;
             lastSwitch = millis();  // start on the first screen
             currentScreen = SCREEN_SENSORS;
@@ -203,14 +180,14 @@ void loop() {
         // Probe the cloud endpoint on its own schedule (blocks up to 1.5 s)
         if (millis() - lastPing >= PING_INTERVAL_MS) {
             lastPing = millis();
-            probeCloudPing();
+            wifiProbePing();
         }
 
         updateSensorReadings();
         drawCurrentScreen();
 
         Serial.print("RSSI: ");
-        Serial.print(WiFi.RSSI());
+        Serial.print(wifiRssi());
         Serial.println(" dBm");
     }
 
