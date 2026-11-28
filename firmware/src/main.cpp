@@ -3,6 +3,8 @@
 #include "config.h"
 #include "display.h"
 #include "wifi_link.h"
+#include "sensors.h"
+#include "telemetry.h"
 
 // ---- Screens ----
 enum ScreenId {
@@ -17,19 +19,6 @@ unsigned long lastSwitch = 0;
 
 unsigned long lastUpdate = 0;
 bool wasConnected = false;
-
-// ---- Sensor readings (dummy data until AHT20/BMP280 drivers are wired in) ----
-float tempC   = 23.5;    // temperature, measured by both AHT20 and BMP280
-float humPct  = 51.0;    // relative humidity, AHT20
-float presHpa = 1012.8;  // barometric pressure, BMP280
-
-// Slowly drifting values so the screen looks alive; replaced by real reads later
-void updateSensorReadings() {
-    float t = millis() / 1000.0f;
-    tempC   = 23.5   + 0.6f * sinf(t / 37.0f);
-    humPct  = 51.0f  + 4.0f  * sinf(t / 53.0f);
-    presHpa = 1012.8 + 1.5f  * sinf(t / 91.0f);
-}
 
 // ---- Cloud ping scheduling ----
 unsigned long lastPing = 0;
@@ -64,14 +53,14 @@ void drawCurrentScreen() {
 
                 // Big temperature reading
                 display.setFont(u8g2_font_ncenB18_te);
-                snprintf(line, sizeof(line), "%.1f °C", tempC);
+                snprintf(line, sizeof(line), "%.1f °C", sensorsTemperatureC());
                 display.drawUTF8(0, 36, line);
 
                 // Humidity (AHT20) and pressure (BMP280)
                 display.setFont(u8g2_font_6x10_tr);
-                snprintf(line, sizeof(line), "HUM %.1f %%", humPct);
+                snprintf(line, sizeof(line), "HUM %.1f %%", sensorsHumidityPct());
                 display.drawStr(0, 50, line);
-                snprintf(line, sizeof(line), "PRS %.1f hPa", presHpa);
+                snprintf(line, sizeof(line), "PRS %.1f hPa", sensorsPressureHpa());
                 display.drawStr(0, 63, line);
             }
             break;
@@ -111,25 +100,23 @@ void drawCurrentScreen() {
             display.setFont(u8g2_font_6x10_tr);
 
             // Uptime since boot
-            unsigned long up = millis() / 1000;
+            unsigned long up = telemetryUptimeSec();
             snprintf(line, sizeof(line), "UP %lud %02lu:%02lu:%02lu",
                      up / 86400, (up % 86400) / 3600, (up % 3600) / 60, up % 60);
             display.drawStr(0, 24, line);
 
             // Heap usage: free out of total
             snprintf(line, sizeof(line), "RAM %u/%u KB",
-                     (unsigned)(ESP.getFreeHeap() / 1024),
-                     (unsigned)(ESP.getHeapSize() / 1024));
+                     telemetryFreeHeapKb(), telemetryHeapSizeKb());
             display.drawStr(0, 37, line);
 
             // Lowest free heap seen since boot
-            snprintf(line, sizeof(line), "MIN FREE %u KB",
-                     (unsigned)(ESP.getMinFreeHeap() / 1024));
+            snprintf(line, sizeof(line), "MIN FREE %u KB", telemetryMinFreeHeapKb());
             display.drawStr(0, 50, line);
 
             // CPU frequency and chip temperature
             snprintf(line, sizeof(line), "CPU %uMHz %dC",
-                     (unsigned)getCpuFrequencyMhz(), (int)temperatureRead());
+                     telemetryCpuMhz(), telemetryChipTempC());
             display.drawStr(0, 63, line);
             break;
         }
@@ -183,7 +170,7 @@ void loop() {
             wifiProbePing();
         }
 
-        updateSensorReadings();
+        sensorsUpdate();
         drawCurrentScreen();
 
         Serial.print("RSSI: ");
