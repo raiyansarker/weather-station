@@ -10,6 +10,14 @@ const char *WIFI_SSID     = "YOUR_WIFI_NAME";
 const char *WIFI_PASSWORD = "YOUR_WIFI_PASSWORD";
 // ------------------------------------------------------------------
 
+// ------------------------------------------------------------------
+// Cloud/API endpoint for the latency check. Point this at your Go API
+// server (config.example.yaml listens on port 8000).
+// ------------------------------------------------------------------
+const char *CLOUD_HOST = "192.168.1.10";  // TODO: your API server's LAN IP
+const uint16_t CLOUD_PORT = 8000;
+// ------------------------------------------------------------------
+
 // I2C OLED display
 U8G2_SH1106_128X64_NONAME_F_HW_I2C display(
     U8G2_R0,
@@ -44,6 +52,28 @@ void updateSensorReadings() {
     tempC   = 23.5   + 0.6f * sinf(t / 37.0f);
     humPct  = 51.0f  + 4.0f  * sinf(t / 53.0f);
     presHpa = 1012.8 + 1.5f  * sinf(t / 91.0f);
+}
+
+// ---- Cloud ping ----
+// Measures the TCP handshake round-trip to the API server; the WebSocket
+// heartbeat will replace this once the device talks to the cloud for real.
+long pingMs = -1;  // latest round-trip in ms, -1 = unknown/unreachable
+unsigned long lastPing = 0;
+const unsigned long PING_INTERVAL_MS = 10000;  // probe every 10 s
+
+void probeCloudPing() {
+    WiFiClient client;
+    unsigned long t0 = micros();
+    bool ok = client.connect(CLOUD_HOST, CLOUD_PORT, 1500);  // 1.5 s timeout
+    unsigned long rttUs = micros() - t0;
+    client.stop();
+
+    pingMs = ok ? (long)(rttUs / 1000UL) : -1;
+
+    if (ok)
+        Serial.printf("Cloud ping: %ld ms\n", pingMs);
+    else
+        Serial.printf("Cloud ping: unreachable (%s:%u)\n", CLOUD_HOST, CLOUD_PORT);
 }
 
 // Map RSSI (dBm) to 0-4 signal bars
@@ -142,11 +172,14 @@ void drawCurrentScreen() {
             display.drawStr(0, 44, line);
             drawSignalBars(100, 28, rssiToBars(rssi));
 
-            // Address info
+            // Address info and cloud latency
             display.setFont(u8g2_font_5x7_tr);
             snprintf(line, sizeof(line), "IP %s", WiFi.localIP().toString().c_str());
             display.drawStr(0, 54, line);
-            snprintf(line, sizeof(line), "GW %s", WiFi.gatewayIP().toString().c_str());
+            if (pingMs >= 0)
+                snprintf(line, sizeof(line), "PING %ld ms", pingMs);
+            else
+                snprintf(line, sizeof(line), "PING --");
             display.drawStr(0, 63, line);
             break;
         }
@@ -204,6 +237,12 @@ void loop() {
         if (millis() - lastSwitch >= SCREEN_DWELL_MS) {
             lastSwitch = millis();
             currentScreen = (currentScreen + 1) % SCREEN_COUNT;
+        }
+
+        // Probe the cloud endpoint on its own schedule (blocks up to 1.5 s)
+        if (millis() - lastPing >= PING_INTERVAL_MS) {
+            lastPing = millis();
+            probeCloudPing();
         }
 
         updateSensorReadings();
