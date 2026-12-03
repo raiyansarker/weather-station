@@ -98,13 +98,12 @@ const docsHTML = `<!doctype html>
 <html lang="en">
   <head>
     <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1, shrink-to-fit=no">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Weather Station API Docs</title>
-    <script src="https://unpkg.com/@stoplight/elements/web-components.min.js"></script>
-    <link rel="stylesheet" href="https://unpkg.com/@stoplight/elements/styles.min.css">
-    <style>body { height: 100vh; margin: 0; }</style>
+    <style>body { margin: 0; }</style>
   </head>
   <body>
-    <elements-api apiDescriptionUrl="/swagger.json" router="hash" layout="sidebar"></elements-api>
+    <script id="api-reference" data-url="/swagger.json" data-configuration='{"layout": "modern", "theme": "purple"}'></script>
+    <script src="https://cdn.jsdelivr.net/npm/@scalar/api-reference"></script>
   </body>
 </html>`
