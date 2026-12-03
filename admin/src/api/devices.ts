@@ -8,6 +8,7 @@ import type {
   ApiWeatherReading,
   ApiWifiReading,
   CreateDeviceBody,
+  ListAlertsParams,
   ListLogsParams,
   SendCommandBody,
 } from './types'
@@ -130,9 +131,16 @@ export function listLogs(params: ListLogsParams = {}) {
   return apiFetch<ApiDeviceLogList>(`/api/v1/admin/logs${qs ? `?${qs}` : ''}`)
 }
 
-export function listAlerts(acknowledged?: boolean, limit = 50) {
+export function listAlerts({
+  acknowledged,
+  severity,
+  limit = 50,
+  offset = 0,
+}: ListAlertsParams = {}) {
   const q = new URLSearchParams({ limit: String(limit) })
   if (acknowledged != null) q.set('acknowledged', String(acknowledged))
+  if (severity) q.set('severity', severity)
+  if (offset > 0) q.set('offset', String(offset))
   return apiFetch<ApiFleetAlertList>(`/api/v1/admin/alerts?${q}`)
 }
 

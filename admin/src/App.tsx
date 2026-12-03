@@ -7,6 +7,7 @@ import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom'
 
 import { FleetProvider } from './fleet/FleetContext'
 import { AppShell } from './layout/AppShell'
+import { AlertsPage } from './pages/AlertsPage'
 import { DashboardPage } from './pages/DashboardPage'
 import { DeviceDetailPage } from './pages/DeviceDetailPage'
 import { DevicesPage } from './pages/DevicesPage'
@@ -79,6 +80,14 @@ export default function App() {
                   element={
                     <RequireSetup>
                       <LogsPage />
+                    </RequireSetup>
+                  }
+                />
+                <Route
+                  path="alerts"
+                  element={
+                    <RequireSetup>
+                      <AlertsPage />
                     </RequireSetup>
                   }
                 />

@@ -319,8 +319,8 @@ export function DashboardPage() {
               }}
             >
               <Typography variant="subtitle1">Open alerts</Typography>
-              <Button component={RouterLink} to="/logs" size="small">
-                View logs
+              <Button component={RouterLink} to="/alerts" size="small">
+                View all
               </Button>
             </Box>
             <Stack divider={<Box sx={{ borderBottom: 1, borderColor: 'divider' }} />}>

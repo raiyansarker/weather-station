@@ -24,6 +24,7 @@ When either field is empty, all routes redirect to `/setup` (`RequireSetup`). Ro
 | `/devices` | Devices |
 | `/devices/:deviceId` | Device detail, `:deviceId` is the ULID |
 | `/logs` | Logs, accepts `?device=<ULID>` |
+| `/alerts` | Alerts, fleet-wide list with status/severity filters and pagination |
 | `/history` | History, accepts `?device=<ULID>` |
 | `/settings` | Settings |
 | `*` | redirect to `/` |
@@ -36,7 +37,7 @@ TanStack Query defaults: `staleTime` 5 s, `retry` 1, refetch on window focus. Pe
 | --- | --- | --- |
 | `REFRESH_DEVICES_MS` | 5 s | Device list, device detail, beacons |
 | `REFRESH_LIVE_MS` | 5 s | Live weather, pings |
-| `REFRESH_LOGS_MS` | 10 s | Logs, alerts |
+| `REFRESH_LOGS_MS` | 10 s | Logs, alerts (dashboard card and alerts page) |
 | `REFRESH_HISTORY_MS` | 60 s | Weather history, Wi-Fi history (also the `staleTime`) |
 
 There is no WebSocket or SSE feed in the panel; everything is polling against the REST API.
@@ -53,7 +54,7 @@ Data: `GET /devices` (5 s), `GET /alerts?acknowledged=false&limit=5` (10 s), `GE
 | Beacon issues | `offline + weak`, where weak is a beacon RSSI at or below the threshold |
 | Temperature chart | 12 hour series for the first 3 devices in the list |
 | Ping latency chart | 30 minute series for every device, one `[timestamp, ms]` point per sample; the window slides every 60 s |
-| Open alerts list | The 5 newest unacknowledged alerts with an `Ack` action; a footer counts the rest (`<n> more open alerts not shown`), and `View logs` opens `/logs` |
+| Open alerts list | The 5 newest unacknowledged alerts with an `Ack` action; a footer counts the rest (`<n> more open alerts not shown`), and `View all` opens `/alerts` |
 | Recent beacons | Six newest of the 30 fetched beacons, with online/weak/offline status |
 
 Alert acknowledgement calls `POST /alerts/:id/ack` and invalidates the `['alerts']` query on success. The list refreshes on the next 10 s poll.
@@ -105,6 +106,20 @@ Actions: `Ping`, `Reboot` (both disabled while offline), `Logs`, `History`, `Rem
 Data: `GET /devices` (5 s) plus `GET /devices/:id/weather/history` per selected device (60 s). Device selector defaults to `all`, which charts up to 6 devices; ranges are 12 hours, 24 hours (default) and 7 days.
 
 Displays a temperature chart, a searchable table of readings (id, device, time, temperature, humidity, pressure, light) with 25/50/100 rows per page, and a detail sheet with the raw reading on row click. Temperature and pressure columns follow the units chosen in Settings.
+
+## Alerts
+
+Data: `GET /alerts` (10 s) with `acknowledged`, `severity`, `limit` and `offset`; the device list is fetched too, to resolve ULIDs to names.
+
+| Element | Content |
+| --- | --- |
+| Status filter | `Open` (default), `Acknowledged`, `All statuses`, sent as `acknowledged=true/false` and omitted for all |
+| Severity filter | `all`, `info`, `warning`, `critical` |
+| Open counter | `open_count` from the response, independent of the active filters, tinted `warning` while it is above zero |
+| Table | Time, severity chip, title with its detail line, device link (or `fleet` for fleet-wide alerts), and either an `Ack` action or an `acknowledged` chip |
+| Pagination | 25/50/100 rows per page over the response `total`; changing a filter resets to page 1 |
+
+Acknowledging calls `POST /alerts/:id/ack`, invalidates `['alerts']` and shows a toast; the row leaves the `Open` filter on the next refetch. `Device offline` alerts are also cleared by the device itself: a successful WebSocket auth acknowledges them, so an outage does not stay open after the device reconnects ([database.md](database.md#fleet_alerts)).
 
 ## Logs
 

@@ -19,6 +19,7 @@ const fleetNav = [
   { label: 'Dashboard', path: '/' },
   { label: 'Devices', path: '/devices' },
   { label: 'Logs', path: '/logs' },
+  { label: 'Alerts', path: '/alerts' },
   { label: 'History', path: '/history' },
 ] as const
 

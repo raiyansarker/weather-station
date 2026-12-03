@@ -93,6 +93,15 @@ export type ApiFleetAlert = {
 export type ApiFleetAlertList = {
   items: ApiFleetAlert[]
   open_count: number
+  /** Rows matching the filters, for pagination. */
+  total: number
+}
+
+export type ListAlertsParams = {
+  acknowledged?: boolean
+  severity?: string
+  limit?: number
+  offset?: number
 }
 
 export type ApiDeviceBeacon = {

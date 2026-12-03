@@ -21,7 +21,13 @@ import {
   listPings,
   sendDeviceCommand,
 } from './devices'
-import type { ApiWeatherReading, CreateDeviceBody, ListLogsParams, SendCommandBody } from './types'
+import type {
+  ApiWeatherReading,
+  CreateDeviceBody,
+  ListAlertsParams,
+  ListLogsParams,
+  SendCommandBody,
+} from './types'
 
 /** Live fleet state — online status, last seen. */
 export const REFRESH_DEVICES_MS = 5_000
@@ -149,14 +155,25 @@ export function useSendCommandMutation() {
 
 export const alertKeys = {
   all: ['alerts'] as const,
-  list: (acknowledged?: boolean) => [...alertKeys.all, 'list', acknowledged ?? 'any'] as const,
+  list: (params: ListAlertsParams) => [...alertKeys.all, 'list', params] as const,
 }
 
+/** Dashboard card: only open alerts, capped. */
 export function useAlertsQuery(acknowledged?: boolean, limit = 50) {
   return useQuery({
-    queryKey: alertKeys.list(acknowledged),
-    queryFn: () => listAlerts(acknowledged, limit),
+    queryKey: alertKeys.list({ acknowledged, limit }),
+    queryFn: () => listAlerts({ acknowledged, limit }),
     refetchInterval: REFRESH_LOGS_MS,
+  })
+}
+
+/** Alerts page: every filter is part of the cache key, so paging refetches. */
+export function useAlertsPageQuery(params: ListAlertsParams) {
+  return useQuery({
+    queryKey: alertKeys.list(params),
+    queryFn: () => listAlerts(params),
+    refetchInterval: REFRESH_LOGS_MS,
+    placeholderData: (previous) => previous,
   })
 }
 
