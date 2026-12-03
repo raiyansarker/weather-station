@@ -9,10 +9,11 @@ import Typography from '@mui/material/Typography'
 import CloseIcon from '@mui/icons-material/Close'
 import { Link as RouterLink } from 'react-router-dom'
 
-import { formatTime, type WeatherReading } from '../data/demo'
+import { formatTime } from '../data/demo'
+import type { ApiWeatherReading } from '../api/types'
 
 type Props = {
-  reading: WeatherReading | null
+  reading: ApiWeatherReading | null
   deviceName: string
   temperatureUnit: 'c' | 'f'
   pressureUnit: 'hpa' | 'inhg'
@@ -59,16 +60,6 @@ export function ReadingDetailSheet({
 }: Props) {
   const open = reading != null
   const payload = reading
-    ? {
-        id: reading.id,
-        device_id: reading.deviceId,
-        recorded_at: reading.recordedAt,
-        temperature_c: reading.temperatureC,
-        relative_humidity_pct: reading.relativeHumidityPct,
-        pressure_hpa: reading.pressureHpa,
-        illuminance_lux: reading.lightLevel,
-      }
-    : null
 
   return (
     <Drawer
@@ -104,7 +95,7 @@ export function ReadingDetailSheet({
                 Reading {reading.id}
               </Typography>
               <Typography variant="body2" color="text.secondary">
-                {formatTime(reading.recordedAt)} · {deviceName}
+                {formatTime(reading.recorded_at)} · {deviceName}
               </Typography>
             </Stack>
             <IconButton aria-label="Close" onClick={onClose} size="small" sx={{ mt: -0.25 }}>
@@ -115,13 +106,13 @@ export function ReadingDetailSheet({
           <Box sx={{ flex: 1, overflow: 'auto', px: 2.5, py: 2 }}>
             <Stack spacing={0.25} sx={{ mb: 2.5 }}>
               <Row label="Reading ID" value={<Mono>{reading.id}</Mono>} />
-              <Row label="Recorded" value={new Date(reading.recordedAt).toISOString()} />
+              <Row label="Recorded" value={new Date(reading.recorded_at).toISOString()} />
               <Row
                 label="Device"
                 value={
                   <Typography
                     component={RouterLink}
-                    to={`/devices/${reading.deviceId}`}
+                    to={`/devices/${reading.device_id}`}
                     variant="body2"
                     onClick={onClose}
                     sx={{
@@ -134,14 +125,14 @@ export function ReadingDetailSheet({
                   </Typography>
                 }
               />
-              <Row label="Device ID" value={<Mono>{reading.deviceId}</Mono>} />
-              <Row label="Temperature" value={displayTemp(reading.temperatureC, temperatureUnit)} />
-              <Row label="Humidity" value={`${reading.relativeHumidityPct.toFixed(1)} %RH`} />
+              <Row label="Device ID" value={<Mono>{reading.device_id}</Mono>} />
+              <Row label="Temperature" value={displayTemp(reading.temperature_c, temperatureUnit)} />
+              <Row label="Humidity" value={`${reading.relative_humidity_pct.toFixed(1)} %RH`} />
               <Row
                 label="Pressure"
-                value={displayPressure(reading.pressureHpa, pressureUnit)}
+                value={displayPressure(reading.pressure_hpa, pressureUnit)}
               />
-              <Row label="Illuminance" value={`${reading.lightLevel} lux`} />
+              <Row label="Illuminance" value={`${reading.light_level} lux`} />
             </Stack>
 
             <Divider sx={{ mb: 2 }} />
@@ -182,7 +173,7 @@ export function ReadingDetailSheet({
           >
             <Button
               component={RouterLink}
-              to={`/devices/${reading.deviceId}`}
+              to={`/devices/${reading.device_id}`}
               onClick={onClose}
               variant="outlined"
             >

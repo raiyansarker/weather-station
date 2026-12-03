@@ -31,7 +31,7 @@ import { RssiChart } from '../charts/RssiChart'
 import { SingleDeviceClimateChart } from '../charts/TemperatureChart'
 import { DeviceLogsPanel } from '../components/DeviceLogsPanel'
 import { StatusChip } from '../components/StatusChip'
-import { formatBeaconUptime, formatTime, type WeatherReading } from '../data/demo'
+import { formatBeaconUptime, formatTime } from '../data/demo'
 import { useFleet } from '../fleet/FleetContext'
 
 function Fact({ label, value }: { label: string; value: ReactNode }) {
@@ -76,18 +76,6 @@ function Stat({ label, value, hint }: { label: string; value: string; hint?: str
 function firmwareLabel(firmware: string | null | undefined): string {
   if (!firmware) return '—'
   return firmware.startsWith('v') ? firmware : `v${firmware}`
-}
-
-function toChartReading(r: ApiWeatherReading): WeatherReading {
-  return {
-    id: r.id,
-    deviceId: r.device_id,
-    recordedAt: r.recorded_at,
-    temperatureC: r.temperature_c,
-    relativeHumidityPct: r.relative_humidity_pct,
-    pressureHpa: r.pressure_hpa,
-    lightLevel: r.light_level,
-  }
 }
 
 function historyWindow() {
@@ -138,11 +126,10 @@ export function DeviceDetailPage() {
   const offline = !device.online
   const live = liveQuery.data
   const history = historyQuery.data ?? []
-  const historyReadings = history.map(toChartReading)
   const chartReadings =
     live != null
-      ? [...historyReadings.filter((r) => r.id !== live.id), toChartReading(live)]
-      : historyReadings
+      ? [...history.filter((r) => r.id !== live.id), live]
+      : history
   const latest: ApiWeatherReading | null =
     live ??
     (history.length > 0

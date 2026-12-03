@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
+import Alert from '@mui/material/Alert'
 import Box from '@mui/material/Box'
+import CircularProgress from '@mui/material/CircularProgress'
 import FormControl from '@mui/material/FormControl'
 import InputLabel from '@mui/material/InputLabel'
 import MenuItem from '@mui/material/MenuItem'
@@ -14,74 +16,106 @@ import TablePagination from '@mui/material/TablePagination'
 import TableRow from '@mui/material/TableRow'
 import TextField from '@mui/material/TextField'
 import Typography from '@mui/material/Typography'
+import { useQueries } from '@tanstack/react-query'
 import { Link as RouterLink, useSearchParams } from 'react-router-dom'
 
+import { getWeatherHistory } from '../api/devices'
+import { deviceKeys, REFRESH_HISTORY_MS, useDevicesQuery } from '../api/hooks'
+import type { ApiDevice, ApiWeatherReading } from '../api/types'
 import { ChartPanel } from '../charts/ChartPanel'
 import { TemperatureChart } from '../charts/TemperatureChart'
 import { ReadingDetailSheet } from '../components/ReadingDetailSheet'
-import { formatTime, type WeatherReading } from '../data/demo'
+import { formatTime } from '../data/demo'
 import { useFleet } from '../fleet/FleetContext'
 
 const PAGE_SIZE_OPTIONS = [25, 50, 100]
-const CHART_DEVICE_IDS = ['esp32-roof-01', 'esp32-garden-02', 'esp32-shed-03']
+const ALL_DEVICES_LIMIT = 6
+
+const RANGES: Record<string, { label: string; ms: number }> = {
+  '12h': { label: 'Last 12 hours', ms: 12 * 60 * 60 * 1000 },
+  '24h': { label: 'Last 24 hours', ms: 24 * 60 * 60 * 1000 },
+  '7d': { label: 'Last 7 days', ms: 7 * 24 * 60 * 60 * 1000 },
+}
 
 export function HistoryPage() {
-  const { historyReadings, liveReadings, devices, deviceName, settings } = useFleet()
+  const { settings } = useFleet()
+  const devicesQuery = useDevicesQuery()
   const [searchParams] = useSearchParams()
   const initialDevice = searchParams.get('device') ?? 'all'
-  const [deviceId, setDeviceId] = useState(
-    devices.some((d) => d.id === initialDevice) ? initialDevice : 'all',
-  )
+  const [deviceId, setDeviceId] = useState(initialDevice)
+  const [rangeKey, setRangeKey] = useState<keyof typeof RANGES>('24h')
   const [query, setQuery] = useState('')
   const [page, setPage] = useState(0)
   const [rowsPerPage, setRowsPerPage] = useState(25)
-  const [selected, setSelected] = useState<WeatherReading | null>(null)
+  const [selected, setSelected] = useState<ApiWeatherReading | null>(null)
 
-  const tempLabel = settings.temperatureUnit === 'f' ? 'Temp °F' : 'Temp °C'
-  const pressureLabel = settings.pressureUnit === 'inhg' ? 'Pressure inHg' : 'Pressure hPa'
+  const devices = devicesQuery.data ?? []
+  const deviceName = useMemo(() => {
+    const names = new Map(devices.map((d) => [d.id, d.name]))
+    return (id: string) => names.get(id) ?? id
+  }, [devices])
 
-  const allReadings = useMemo(
-    () => [...liveReadings, ...historyReadings],
-    [liveReadings, historyReadings],
+  const targetDevices = useMemo(() => {
+    if (deviceId !== 'all') {
+      const d = devices.find((dev) => dev.id === deviceId)
+      return d ? [d] : []
+    }
+    return devices.slice(0, ALL_DEVICES_LIMIT)
+  }, [deviceId, devices])
+
+  const range = RANGES[rangeKey]
+  const from = useMemo(() => new Date(Date.now() - range.ms).toISOString(), [rangeKey])
+  const to = useMemo(() => new Date(Date.now()).toISOString(), [rangeKey])
+
+  const historyQueries = useQueries({
+    queries: targetDevices.map((d: ApiDevice) => ({
+      queryKey: deviceKeys.history(d.id, from, to),
+      queryFn: () => getWeatherHistory(d.id, from, to),
+      enabled: targetDevices.length > 0,
+      refetchInterval: REFRESH_HISTORY_MS,
+      staleTime: REFRESH_HISTORY_MS,
+    })),
+  })
+
+  const readings = useMemo(
+    () => historyQueries.flatMap((q) => q.data ?? []),
+    [historyQueries],
   )
+  const loading = devicesQuery.isLoading || historyQueries.some((q) => q.isLoading)
+  const error = historyQueries.find((q) => q.isError)
 
   const rows = useMemo(() => {
     const q = query.trim().toLowerCase()
-    return [...allReadings]
-      .filter((r) => (deviceId === 'all' ? true : r.deviceId === deviceId))
+    return [...readings]
       .filter((r) => {
         if (!q) return true
         const hay = [
           r.id,
-          r.deviceId,
-          deviceName(r.deviceId),
-          String(r.temperatureC),
-          String(r.relativeHumidityPct),
-          String(r.pressureHpa),
-          String(r.lightLevel),
+          r.device_id,
+          deviceName(r.device_id),
+          String(r.temperature_c),
+          String(r.relative_humidity_pct),
+          String(r.pressure_hpa),
+          String(r.light_level),
         ]
           .join(' ')
           .toLowerCase()
         return hay.includes(q)
       })
-      .sort((a, b) => b.recordedAt.localeCompare(a.recordedAt))
-  }, [allReadings, deviceId, query, deviceName])
+      .sort((a, b) => b.recorded_at.localeCompare(a.recorded_at))
+  }, [readings, query, deviceName])
 
-  const chartReadings = useMemo(() => {
-    if (deviceId === 'all') return allReadings
-    return allReadings.filter((r) => r.deviceId === deviceId)
-  }, [allReadings, deviceId])
-
-  const chartDeviceIds = useMemo(() => {
-    if (deviceId !== 'all') return [deviceId]
-    return CHART_DEVICE_IDS
-  }, [deviceId])
+  const chartReadings = readings
+  const chartDeviceIds = targetDevices.map((d) => d.id)
 
   useEffect(() => {
     setPage(0)
-  }, [deviceId, query, rowsPerPage])
+  }, [deviceId, query, rowsPerPage, rangeKey])
 
   const pageRows = rows.slice(page * rowsPerPage, page * rowsPerPage + rowsPerPage)
+
+  const tempLabel = settings.temperatureUnit === 'f' ? 'Temp °F' : 'Temp °C'
+  const pressureLabel = settings.pressureUnit === 'inhg' ? 'Pressure inHg' : 'Pressure hPa'
 
   function displayTemp(c: number): string {
     if (settings.temperatureUnit === 'f') return ((c * 9) / 5 + 32).toFixed(1)
@@ -105,21 +139,33 @@ export function HistoryPage() {
         </Typography>
       </Box>
 
+      {error && (
+        <Alert severity="error">
+          Failed to load history from the API.
+        </Alert>
+      )}
+
       <ChartPanel
         title="Temperature"
         subtitle={
           deviceId === 'all'
-            ? `Last 12 hours · ${settings.temperatureUnit === 'f' ? '°F' : '°C'}`
+            ? `${range.label} · ${settings.temperatureUnit === 'f' ? '°F' : '°C'}`
             : `${deviceName(deviceId)} · ${settings.temperatureUnit === 'f' ? '°F' : '°C'}`
         }
       >
-        <TemperatureChart
-          readings={chartReadings}
-          deviceIds={chartDeviceIds}
-          deviceLabel={deviceName}
-          temperatureUnit={settings.temperatureUnit}
-          height={260}
-        />
+        {loading ? (
+          <Stack alignItems="center" justifyContent="center" sx={{ height: 260 }}>
+            <CircularProgress size={28} />
+          </Stack>
+        ) : (
+          <TemperatureChart
+            readings={chartReadings}
+            deviceIds={chartDeviceIds}
+            deviceLabel={deviceName}
+            temperatureUnit={settings.temperatureUnit}
+            height={260}
+          />
+        )}
       </ChartPanel>
 
       <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1.5}>
@@ -133,11 +179,29 @@ export function HistoryPage() {
         />
         <FormControl size="small" sx={{ minWidth: 180 }}>
           <InputLabel>Device</InputLabel>
-          <Select label="Device" value={deviceId} onChange={(e) => setDeviceId(e.target.value)}>
+          <Select
+            label="Device"
+            value={devices.some((d) => d.id === deviceId) || deviceId === 'all' ? deviceId : 'all'}
+            onChange={(e) => setDeviceId(e.target.value)}
+          >
             <MenuItem value="all">All devices</MenuItem>
             {devices.map((d) => (
               <MenuItem key={d.id} value={d.id}>
                 {d.name}
+              </MenuItem>
+            ))}
+          </Select>
+        </FormControl>
+        <FormControl size="small" sx={{ minWidth: 170 }}>
+          <InputLabel>Range</InputLabel>
+          <Select
+            label="Range"
+            value={rangeKey}
+            onChange={(e) => setRangeKey(e.target.value as keyof typeof RANGES)}
+          >
+            {Object.entries(RANGES).map(([key, r]) => (
+              <MenuItem key={key} value={key}>
+                {r.label}
               </MenuItem>
             ))}
           </Select>
@@ -159,40 +223,52 @@ export function HistoryPage() {
               </TableRow>
             </TableHead>
             <TableBody>
-              {pageRows.map((r) => (
-                <TableRow
-                  key={r.id}
-                  hover
-                  onClick={() => setSelected(r)}
-                  sx={{ cursor: 'pointer' }}
-                >
-                  <TableCell sx={{ whiteSpace: 'nowrap' }}>{formatTime(r.recordedAt)}</TableCell>
-                  <TableCell onClick={(e) => e.stopPropagation()}>
-                    <Typography
-                      component={RouterLink}
-                      to={`/devices/${r.deviceId}`}
-                      variant="body2"
-                      sx={{
-                        color: 'text.primary',
-                        textDecoration: 'underline',
-                        textUnderlineOffset: 2,
-                      }}
-                    >
-                      {deviceName(r.deviceId)}
-                    </Typography>
-                  </TableCell>
-                  <TableCell align="right">{displayTemp(r.temperatureC)}</TableCell>
-                  <TableCell align="right">{r.relativeHumidityPct.toFixed(1)}</TableCell>
-                  <TableCell align="right">{displayPressure(r.pressureHpa)}</TableCell>
-                  <TableCell align="right">{r.lightLevel}</TableCell>
-                  <TableCell>
-                    <Typography variant="body2" sx={{ fontFamily: 'monospace', fontSize: 12 }}>
-                      {r.id}
-                    </Typography>
+              {loading && (
+                <TableRow>
+                  <TableCell colSpan={7}>
+                    <Stack alignItems="center" sx={{ py: 4 }}>
+                      <CircularProgress size={26} />
+                    </Stack>
                   </TableCell>
                 </TableRow>
-              ))}
-              {pageRows.length === 0 && (
+              )}
+              {!loading &&
+                pageRows.map((r) => (
+                  <TableRow
+                    key={r.id}
+                    hover
+                    onClick={() => setSelected(r)}
+                    sx={{ cursor: 'pointer' }}
+                  >
+                    <TableCell sx={{ whiteSpace: 'nowrap' }}>
+                      {formatTime(r.recorded_at)}
+                    </TableCell>
+                    <TableCell onClick={(e) => e.stopPropagation()}>
+                      <Typography
+                        component={RouterLink}
+                        to={`/devices/${r.device_id}`}
+                        variant="body2"
+                        sx={{
+                          color: 'text.primary',
+                          textDecoration: 'underline',
+                          textUnderlineOffset: 2,
+                        }}
+                      >
+                        {deviceName(r.device_id)}
+                      </Typography>
+                    </TableCell>
+                    <TableCell align="right">{displayTemp(r.temperature_c)}</TableCell>
+                    <TableCell align="right">{r.relative_humidity_pct.toFixed(1)}</TableCell>
+                    <TableCell align="right">{displayPressure(r.pressure_hpa)}</TableCell>
+                    <TableCell align="right">{r.light_level}</TableCell>
+                    <TableCell>
+                      <Typography variant="body2" sx={{ fontFamily: 'monospace', fontSize: 12 }}>
+                        {r.id}
+                      </Typography>
+                    </TableCell>
+                  </TableRow>
+                ))}
+              {!loading && pageRows.length === 0 && (
                 <TableRow>
                   <TableCell colSpan={7}>
                     <Typography
@@ -224,7 +300,7 @@ export function HistoryPage() {
 
       <ReadingDetailSheet
         reading={selected}
-        deviceName={selected ? deviceName(selected.deviceId) : ''}
+        deviceName={selected ? deviceName(selected.device_id) : ''}
         temperatureUnit={settings.temperatureUnit}
         pressureUnit={settings.pressureUnit}
         onClose={() => setSelected(null)}

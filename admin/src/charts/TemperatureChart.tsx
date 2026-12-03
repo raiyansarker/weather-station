@@ -1,12 +1,12 @@
 import { useMemo } from 'react'
 import { LineChart } from '@mui/x-charts/LineChart'
 
-import type { WeatherReading } from '../data/demo'
+import type { ApiWeatherReading } from '../api/types'
 import { deviceSeriesColor, chartColors } from './colors'
 import { formatChartDayTime, formatChartTime } from './format'
 
 type Props = {
-  readings: WeatherReading[]
+  readings: ApiWeatherReading[]
   deviceIds: string[]
   deviceLabel: (id: string) => string
   height?: number
@@ -31,10 +31,10 @@ export function TemperatureChart({
     for (const id of deviceIds) byDevice.set(id, new Map())
 
     for (const r of readings) {
-      if (!byDevice.has(r.deviceId)) continue
-      const t = Date.parse(r.recordedAt)
+      if (!byDevice.has(r.device_id)) continue
+      const t = Date.parse(r.recorded_at)
       timeSet.add(t)
-      byDevice.get(r.deviceId)!.set(t, toDisplayTemp(r.temperatureC, temperatureUnit))
+      byDevice.get(r.device_id)!.set(t, toDisplayTemp(r.temperature_c, temperatureUnit))
     }
 
     const timesSorted = [...timeSet].sort((a, b) => a - b)
@@ -102,17 +102,17 @@ export function SingleDeviceClimateChart({
   height = 240,
   temperatureUnit = 'c',
 }: {
-  readings: WeatherReading[]
+  readings: ApiWeatherReading[]
   height?: number
   temperatureUnit?: 'c' | 'f'
 }) {
   const dataset = useMemo(() => {
     return [...readings]
-      .sort((a, b) => a.recordedAt.localeCompare(b.recordedAt))
+      .sort((a, b) => a.recorded_at.localeCompare(b.recorded_at))
       .map((r) => ({
-        t: new Date(r.recordedAt),
-        temp: toDisplayTemp(r.temperatureC, temperatureUnit),
-        rh: r.relativeHumidityPct,
+        t: new Date(r.recorded_at),
+        temp: toDisplayTemp(r.temperature_c, temperatureUnit),
+        rh: r.relative_humidity_pct,
       }))
   }, [readings, temperatureUnit])
 

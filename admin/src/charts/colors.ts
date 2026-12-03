@@ -15,3 +15,16 @@ export const deviceSeriesColor: Record<string, string> = {
   'esp32-shed-03': chartColors.amber,
   'esp32-balcony-04': chartColors.rust,
 }
+
+const seriesPalette = [
+  chartColors.ink,
+  chartColors.teal,
+  chartColors.amber,
+  chartColors.rust,
+  chartColors.slate,
+  chartColors.mist,
+]
+
+export function seriesColor(index: number): string {
+  return seriesPalette[index % seriesPalette.length]
+}
