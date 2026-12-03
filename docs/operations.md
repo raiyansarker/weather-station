@@ -1,0 +1,150 @@
+# Operations
+
+## Requirements
+
+- Go, matching `api/go.mod` (`go 1.27.0`).
+- PostgreSQL reachable through `DATABASE_URL`; the schema calls `gen_random_uuid()`.
+- Node/npm for the two front-end packages.
+- PlatformIO for firmware builds.
+- Optional: TimescaleDB, used only when the extension is installed.
+- Optional: `sqlc` to regenerate `api/database/` from `api/sql/query.sql`.
+
+## Environment variables
+
+Read by `api/config/config.go` from the process environment, after loading `ENV_FILE` (default `.env`) with godotenv. A missing `.env` is fine when the variables are already set.
+
+| Variable | Required | Default | Purpose |
+| --- | --- | --- | --- |
+| `ADMIN_MASTER_PASSWORD` | yes | – | Admin API credential. The process exits with `config: ADMIN_MASTER_PASSWORD is required` when empty |
+| `PORT` | no | `8000` | HTTP and WebSocket listen port |
+| `CORS_ALLOW_ORIGINS` | no | `*` | Comma-separated allow-list; empty becomes `*` |
+| `DATABASE_URL` | no | `postgres://postgres:postgres@localhost:5432/weather_station?sslmode=disable` | Postgres DSN |
+| `ENV_FILE` | no | `.env` | Alternate env file path |
+
+```bash
+# api/.env
+ADMIN_MASTER_PASSWORD=change-me
+PORT=8000
+CORS_ALLOW_ORIGINS=*
+DATABASE_URL=postgres://postgres:postgres@localhost:5432/weather_station?sslmode=disable
+```
+
+CORS allows methods `GET,POST,PUT,PATCH,DELETE,OPTIONS` and headers `Origin,Content-Type,Accept,Authorization,X-Api-Key`.
+
+## Running the API
+
+```bash
+cd api
+go run .
+```
+
+The working directory matters for two file paths:
+
+- `sql/schema.sql` (or `api/sql/schema.sql`) is searched by `findSchemaPath`, so starting from `api/` or from the repository root both work.
+- `./docs/swagger.json` is passed to `app.Static` as a relative path, so the `/docs` page only loads its spec when the process runs from `api/`.
+
+Startup sequence:
+
+| Step | Effect |
+| --- | --- |
+| `config.Load` | Reads env/`.env`; exits if the master password is empty |
+| `database.ConnectDB` | Opens the pgx pool in simple-protocol mode, runs legacy `DO` blocks, executes `schema.sql`, tries the Timescale hypertable, resets the pool |
+| Route registration | `/health`, `/swagger.json`, `/docs`, `/ws/devices`, `/api/v1/admin/*` |
+| Goroutines | RTT probe (15 s), offline sweep (60 s), retention (immediately, then 24 h) |
+| `app.Listen` | Blocks; `log.Fatal` on listen error |
+
+There is no graceful shutdown handler: the process runs until it is killed, and the deferred pool close only runs if `Listen` returns.
+
+A prebuilt `api/api-server` binary (Mach-O arm64) is checked in; running it uses the same config and requires the same working directory for `./docs/swagger.json`.
+
+### Single-instance assumption
+
+Connected device sessions and the last RTT values live in process memory (`api/hub`). `online` flags, command delivery and the RTT probe all read that in-memory map. Nothing shares hub state between processes, so running several API instances makes a device visible as online on only the instance that holds its socket, and `POST /commands` returns `503 Device offline` on any other instance.
+
+## Database
+
+- The schema is applied on every start from `api/sql/schema.sql`; there is no migration table, no migration command, and no down path. See [database.md](database.md).
+- Existing databases get a small set of `DO` block upgrades (legacy column renames, nullable `device_logs.device_id`, added snapshot columns). New columns are not added automatically.
+- TimescaleDB: when the extension exists, `weather_readings` is converted to a hypertable on `recorded_at`; otherwise the API logs `Timescale hypertable setup skipped: ...` and continues with a plain table.
+
+### Query code generation
+
+`api/sqlc.yaml` targets `api/sql/schema.sql` + `api/sql/query.sql` and writes package `database` into `api/database/` (`pgx/v5`, JSON tags, no prepared queries). The generated files carry the sqlc version header (`v1.31.1`). Regenerate from `api/`:
+
+```bash
+sqlc generate
+```
+
+## Retention
+
+Runs immediately at startup and then every 24 hours. Deletes rows older than 30 days (`now - 720h`) from `device_logs`, `device_beacons` and `device_pings`, logging counts when non-zero. `weather_readings`, `wifi_readings` and `fleet_alerts` are not pruned.
+
+## Health and API docs
+
+| Route | Behaviour |
+| --- | --- |
+| `GET /health` | `200 {"status":"ok"}`, no database check, no auth |
+| `GET /docs` | Scalar API reference HTML, `theme: halloween`, `layout: modern`, loading `@scalar/api-reference` from jsDelivr |
+| `GET /swagger.json` | Static file `api/docs/swagger.json` |
+
+The OpenAPI file covers `/health`, device list/create/get/delete, live weather, weather history and commands. It has no entries for `/ws/devices`, Wi-Fi history, logs, alerts (list or ack), beacons or pings, although those routes are implemented.
+
+## Admin panel
+
+```bash
+cd admin
+npm install
+npm run dev      # http://localhost:5173
+npm run build    # dist/
+```
+
+The dev server proxies `/api` and `/health` to `http://localhost:8000`, but the panel itself calls the absolute base URL stored in Setup, so the proxy is only relevant when the base URL is relative. First run redirects to `/setup`: enter the API base URL and `ADMIN_MASTER_PASSWORD`, which are persisted in `localStorage` under `weather-admin-auth`.
+
+## Viewer
+
+```bash
+cd viewer
+npm install
+npm run dev      # vite --port 3000
+npm run build    # dist/
+```
+
+Static marketing-style display page with hard-coded sample data (`viewer/src/data/demo.ts`); it makes no API requests, so it has no operational dependency on the API. `vite.config.ts` declares port `5174`, but the `dev` script passes `--port 3000`, which wins.
+
+## Device simulator
+
+`demo-device/` is the prod device tooling / device simulator: a Go program that speaks the real device protocol against any API.
+
+```bash
+cd demo-device
+go run . -config config.yaml
+```
+
+`-config` defaults to `config.yaml` in the working directory. The file uses the same shape as the firmware config (`device`, `wifi`, `api.websocket_url`, `api.auth.private_key_pkcs8`, `telemetry` groups). The simulator parses YAML at runtime, unlike the firmware. It dials the URL, waits for the challenge, signs it, sends an `auth` frame, then emits telemetry and status on the configured intervals, a keepalive `ping` every 30 seconds, a `device online` log after auth, and handles `ping`, `reboot` and `set_telemetry_interval` commands. It reconnects after 3 seconds when a session ends and exits cleanly on SIGINT.
+
+The checked-in `demo-device/config.yaml` points at `ws://localhost:8000/ws/devices` and uses device ID `hall-1`, so that device must be registered with the matching public key before the simulator can authenticate.
+
+## Firmware
+
+```bash
+cd firmware
+pio run
+pio run -t upload
+```
+
+Builds regenerate `src/config_generated.h` from `data/config.yaml`; a missing key or invalid PKCS8 key fails the build. See [firmware.md](firmware.md).
+
+## Logs to watch
+
+| Source | Line | Meaning |
+| --- | --- | --- |
+| API stdout | `Database schemas migrated successfully` | Schema applied |
+| API stdout | `Timescale hypertable setup skipped: ...` | Extension absent or creation failed |
+| API stdout | `retention: deleted N old ...` | Retention removed rows |
+| API stdout | `ws: insert telemetry <ULID>: ...` | Telemetry write failed for a connected device |
+| API stdout | `ws: insert beacon <ULID>: ...` | Beacon write failed |
+| API stdout | `fleetlog: insert <source>/<level>: ...` | Server-side log write failed |
+| Database | `device_logs` rows with `source = auth` | Failed device or admin authentication |
+| Database | `fleet_alerts` rows | Reconnects, weak RSSI, offline devices |
+
+The API has no metrics endpoint and no structured log format; Fiber's logger middleware prints one line per request and everything else uses `log.Printf`.
