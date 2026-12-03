@@ -11,14 +11,43 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const countDeviceLogs = `-- name: CountDeviceLogs :one
+SELECT count(*)::bigint
+FROM device_logs
+WHERE ($1::text IS NULL OR device_id = $1)
+  AND ($2::text IS NULL OR level = $2)
+  AND ($3::text IS NULL OR source = $3)
+  AND ($4::text IS NULL OR message ILIKE '%' || $4 || '%')
+`
+
+type CountDeviceLogsParams struct {
+	DeviceID pgtype.Text `json:"device_id"`
+	Level    pgtype.Text `json:"level"`
+	Source   pgtype.Text `json:"source"`
+	Q        pgtype.Text `json:"q"`
+}
+
+func (q *Queries) CountDeviceLogs(ctx context.Context, arg CountDeviceLogsParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countDeviceLogs,
+		arg.DeviceID,
+		arg.Level,
+		arg.Source,
+		arg.Q,
+	)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const createDevice = `-- name: CreateDevice :one
-INSERT INTO devices (id, name, public_key_spki, location)
-VALUES ($1, $2, $3, $4)
-RETURNING id, name, public_key_spki, location, status, created_at, last_seen_at
+INSERT INTO devices (id, device_id, name, public_key_spki, location)
+VALUES ($1, $2, $3, $4, $5)
+RETURNING id, device_id, name, public_key_spki, location, status, created_at, last_seen_at, wifi_rssi_dbm, rtt_ms, free_heap_kb, uptime_sec, firmware, ip, ssid, status_at
 `
 
 type CreateDeviceParams struct {
 	ID            string `json:"id"`
+	DeviceID      string `json:"device_id"`
 	Name          string `json:"name"`
 	PublicKeySpki string `json:"public_key_spki"`
 	Location      string `json:"location"`
@@ -27,6 +56,7 @@ type CreateDeviceParams struct {
 func (q *Queries) CreateDevice(ctx context.Context, arg CreateDeviceParams) (Device, error) {
 	row := q.db.QueryRow(ctx, createDevice,
 		arg.ID,
+		arg.DeviceID,
 		arg.Name,
 		arg.PublicKeySpki,
 		arg.Location,
@@ -34,12 +64,21 @@ func (q *Queries) CreateDevice(ctx context.Context, arg CreateDeviceParams) (Dev
 	var i Device
 	err := row.Scan(
 		&i.ID,
+		&i.DeviceID,
 		&i.Name,
 		&i.PublicKeySpki,
 		&i.Location,
 		&i.Status,
 		&i.CreatedAt,
 		&i.LastSeenAt,
+		&i.WifiRssiDbm,
+		&i.RttMs,
+		&i.FreeHeapKb,
+		&i.UptimeSec,
+		&i.Firmware,
+		&i.Ip,
+		&i.Ssid,
+		&i.StatusAt,
 	)
 	return i, err
 }
@@ -62,8 +101,45 @@ func (q *Queries) DeleteWeatherReadingsByDevice(ctx context.Context, deviceID st
 	return err
 }
 
+const deleteWifiReadingsByDevice = `-- name: DeleteWifiReadingsByDevice :exec
+DELETE FROM wifi_readings WHERE device_id = $1
+`
+
+func (q *Queries) DeleteWifiReadingsByDevice(ctx context.Context, deviceID string) error {
+	_, err := q.db.Exec(ctx, deleteWifiReadingsByDevice, deviceID)
+	return err
+}
+
+const getDeviceByDeviceID = `-- name: GetDeviceByDeviceID :one
+SELECT id, device_id, name, public_key_spki, location, status, created_at, last_seen_at, wifi_rssi_dbm, rtt_ms, free_heap_kb, uptime_sec, firmware, ip, ssid, status_at FROM devices WHERE device_id = $1 LIMIT 1
+`
+
+func (q *Queries) GetDeviceByDeviceID(ctx context.Context, deviceID string) (Device, error) {
+	row := q.db.QueryRow(ctx, getDeviceByDeviceID, deviceID)
+	var i Device
+	err := row.Scan(
+		&i.ID,
+		&i.DeviceID,
+		&i.Name,
+		&i.PublicKeySpki,
+		&i.Location,
+		&i.Status,
+		&i.CreatedAt,
+		&i.LastSeenAt,
+		&i.WifiRssiDbm,
+		&i.RttMs,
+		&i.FreeHeapKb,
+		&i.UptimeSec,
+		&i.Firmware,
+		&i.Ip,
+		&i.Ssid,
+		&i.StatusAt,
+	)
+	return i, err
+}
+
 const getDeviceByID = `-- name: GetDeviceByID :one
-SELECT id, name, public_key_spki, location, status, created_at, last_seen_at FROM devices WHERE id = $1 LIMIT 1
+SELECT id, device_id, name, public_key_spki, location, status, created_at, last_seen_at, wifi_rssi_dbm, rtt_ms, free_heap_kb, uptime_sec, firmware, ip, ssid, status_at FROM devices WHERE id = $1 LIMIT 1
 `
 
 func (q *Queries) GetDeviceByID(ctx context.Context, id string) (Device, error) {
@@ -71,12 +147,21 @@ func (q *Queries) GetDeviceByID(ctx context.Context, id string) (Device, error) 
 	var i Device
 	err := row.Scan(
 		&i.ID,
+		&i.DeviceID,
 		&i.Name,
 		&i.PublicKeySpki,
 		&i.Location,
 		&i.Status,
 		&i.CreatedAt,
 		&i.LastSeenAt,
+		&i.WifiRssiDbm,
+		&i.RttMs,
+		&i.FreeHeapKb,
+		&i.UptimeSec,
+		&i.Firmware,
+		&i.Ip,
+		&i.Ssid,
+		&i.StatusAt,
 	)
 	return i, err
 }
@@ -145,6 +230,85 @@ func (q *Queries) GetWeatherHistoryByDevice(ctx context.Context, arg GetWeatherH
 	return items, nil
 }
 
+const getWifiHistoryByDevice = `-- name: GetWifiHistoryByDevice :many
+SELECT recorded_at, id, device_id, rssi_dbm, ssid FROM wifi_readings
+WHERE device_id = $1
+  AND recorded_at >= $2
+  AND recorded_at < $3
+ORDER BY recorded_at ASC
+`
+
+type GetWifiHistoryByDeviceParams struct {
+	DeviceID     string             `json:"device_id"`
+	RecordedAt   pgtype.Timestamptz `json:"recorded_at"`
+	RecordedAt_2 pgtype.Timestamptz `json:"recorded_at_2"`
+}
+
+func (q *Queries) GetWifiHistoryByDevice(ctx context.Context, arg GetWifiHistoryByDeviceParams) ([]WifiReading, error) {
+	rows, err := q.db.Query(ctx, getWifiHistoryByDevice, arg.DeviceID, arg.RecordedAt, arg.RecordedAt_2)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []WifiReading
+	for rows.Next() {
+		var i WifiReading
+		if err := rows.Scan(
+			&i.RecordedAt,
+			&i.ID,
+			&i.DeviceID,
+			&i.RssiDbm,
+			&i.Ssid,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const insertDeviceLog = `-- name: InsertDeviceLog :one
+INSERT INTO device_logs (
+    recorded_at, device_id, level, source, message, fields
+) VALUES (
+    $1, $2, $3, $4, $5, $6
+) RETURNING id, recorded_at, device_id, level, source, message, fields
+`
+
+type InsertDeviceLogParams struct {
+	RecordedAt pgtype.Timestamptz `json:"recorded_at"`
+	DeviceID   string             `json:"device_id"`
+	Level      string             `json:"level"`
+	Source     string             `json:"source"`
+	Message    string             `json:"message"`
+	Fields     []byte             `json:"fields"`
+}
+
+func (q *Queries) InsertDeviceLog(ctx context.Context, arg InsertDeviceLogParams) (DeviceLog, error) {
+	row := q.db.QueryRow(ctx, insertDeviceLog,
+		arg.RecordedAt,
+		arg.DeviceID,
+		arg.Level,
+		arg.Source,
+		arg.Message,
+		arg.Fields,
+	)
+	var i DeviceLog
+	err := row.Scan(
+		&i.ID,
+		&i.RecordedAt,
+		&i.DeviceID,
+		&i.Level,
+		&i.Source,
+		&i.Message,
+		&i.Fields,
+	)
+	return i, err
+}
+
 const insertWeatherReading = `-- name: InsertWeatherReading :one
 INSERT INTO weather_readings (
     recorded_at, device_id, temperature_c, relative_humidity_pct, pressure_hpa, light_level
@@ -184,8 +348,94 @@ func (q *Queries) InsertWeatherReading(ctx context.Context, arg InsertWeatherRea
 	return i, err
 }
 
+const insertWifiReading = `-- name: InsertWifiReading :one
+INSERT INTO wifi_readings (recorded_at, device_id, rssi_dbm, ssid)
+VALUES ($1, $2, $3, $4)
+RETURNING recorded_at, id, device_id, rssi_dbm, ssid
+`
+
+type InsertWifiReadingParams struct {
+	RecordedAt pgtype.Timestamptz `json:"recorded_at"`
+	DeviceID   string             `json:"device_id"`
+	RssiDbm    int32              `json:"rssi_dbm"`
+	Ssid       string             `json:"ssid"`
+}
+
+func (q *Queries) InsertWifiReading(ctx context.Context, arg InsertWifiReadingParams) (WifiReading, error) {
+	row := q.db.QueryRow(ctx, insertWifiReading,
+		arg.RecordedAt,
+		arg.DeviceID,
+		arg.RssiDbm,
+		arg.Ssid,
+	)
+	var i WifiReading
+	err := row.Scan(
+		&i.RecordedAt,
+		&i.ID,
+		&i.DeviceID,
+		&i.RssiDbm,
+		&i.Ssid,
+	)
+	return i, err
+}
+
+const listDeviceLogs = `-- name: ListDeviceLogs :many
+SELECT id, recorded_at, device_id, level, source, message, fields
+FROM device_logs
+WHERE ($1::text IS NULL OR device_id = $1)
+  AND ($2::text IS NULL OR level = $2)
+  AND ($3::text IS NULL OR source = $3)
+  AND ($4::text IS NULL OR message ILIKE '%' || $4 || '%')
+ORDER BY recorded_at DESC
+LIMIT $6 OFFSET $5
+`
+
+type ListDeviceLogsParams struct {
+	DeviceID    pgtype.Text `json:"device_id"`
+	Level       pgtype.Text `json:"level"`
+	Source      pgtype.Text `json:"source"`
+	Q           pgtype.Text `json:"q"`
+	OffsetCount int32       `json:"offset_count"`
+	LimitCount  int32       `json:"limit_count"`
+}
+
+func (q *Queries) ListDeviceLogs(ctx context.Context, arg ListDeviceLogsParams) ([]DeviceLog, error) {
+	rows, err := q.db.Query(ctx, listDeviceLogs,
+		arg.DeviceID,
+		arg.Level,
+		arg.Source,
+		arg.Q,
+		arg.OffsetCount,
+		arg.LimitCount,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []DeviceLog
+	for rows.Next() {
+		var i DeviceLog
+		if err := rows.Scan(
+			&i.ID,
+			&i.RecordedAt,
+			&i.DeviceID,
+			&i.Level,
+			&i.Source,
+			&i.Message,
+			&i.Fields,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listDevices = `-- name: ListDevices :many
-SELECT id, name, public_key_spki, location, status, created_at, last_seen_at FROM devices ORDER BY created_at ASC
+SELECT id, device_id, name, public_key_spki, location, status, created_at, last_seen_at, wifi_rssi_dbm, rtt_ms, free_heap_kb, uptime_sec, firmware, ip, ssid, status_at FROM devices ORDER BY created_at ASC
 `
 
 func (q *Queries) ListDevices(ctx context.Context) ([]Device, error) {
@@ -199,12 +449,21 @@ func (q *Queries) ListDevices(ctx context.Context) ([]Device, error) {
 		var i Device
 		if err := rows.Scan(
 			&i.ID,
+			&i.DeviceID,
 			&i.Name,
 			&i.PublicKeySpki,
 			&i.Location,
 			&i.Status,
 			&i.CreatedAt,
 			&i.LastSeenAt,
+			&i.WifiRssiDbm,
+			&i.RttMs,
+			&i.FreeHeapKb,
+			&i.UptimeSec,
+			&i.Firmware,
+			&i.Ip,
+			&i.Ssid,
+			&i.StatusAt,
 		); err != nil {
 			return nil, err
 		}
@@ -222,5 +481,59 @@ UPDATE devices SET last_seen_at = NOW() WHERE id = $1
 
 func (q *Queries) UpdateDeviceLastSeen(ctx context.Context, id string) error {
 	_, err := q.db.Exec(ctx, updateDeviceLastSeen, id)
+	return err
+}
+
+const updateDeviceRTT = `-- name: UpdateDeviceRTT :exec
+UPDATE devices SET
+    rtt_ms = $2,
+    status_at = NOW(),
+    last_seen_at = NOW()
+WHERE id = $1
+`
+
+type UpdateDeviceRTTParams struct {
+	ID    string      `json:"id"`
+	RttMs pgtype.Int4 `json:"rtt_ms"`
+}
+
+func (q *Queries) UpdateDeviceRTT(ctx context.Context, arg UpdateDeviceRTTParams) error {
+	_, err := q.db.Exec(ctx, updateDeviceRTT, arg.ID, arg.RttMs)
+	return err
+}
+
+const updateDeviceStatus = `-- name: UpdateDeviceStatus :exec
+UPDATE devices SET
+    wifi_rssi_dbm = COALESCE($1, wifi_rssi_dbm),
+    free_heap_kb = COALESCE($2, free_heap_kb),
+    uptime_sec = COALESCE($3, uptime_sec),
+    firmware = COALESCE($4, firmware),
+    ip = COALESCE($5, ip),
+    ssid = COALESCE($6, ssid),
+    status_at = NOW(),
+    last_seen_at = NOW()
+WHERE id = $7
+`
+
+type UpdateDeviceStatusParams struct {
+	WifiRssiDbm pgtype.Int4 `json:"wifi_rssi_dbm"`
+	FreeHeapKb  pgtype.Int4 `json:"free_heap_kb"`
+	UptimeSec   pgtype.Int4 `json:"uptime_sec"`
+	Firmware    pgtype.Text `json:"firmware"`
+	Ip          pgtype.Text `json:"ip"`
+	Ssid        pgtype.Text `json:"ssid"`
+	ID          string      `json:"id"`
+}
+
+func (q *Queries) UpdateDeviceStatus(ctx context.Context, arg UpdateDeviceStatusParams) error {
+	_, err := q.db.Exec(ctx, updateDeviceStatus,
+		arg.WifiRssiDbm,
+		arg.FreeHeapKb,
+		arg.UptimeSec,
+		arg.Firmware,
+		arg.Ip,
+		arg.Ssid,
+		arg.ID,
+	)
 	return err
 }

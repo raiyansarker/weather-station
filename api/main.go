@@ -2,10 +2,12 @@ package main
 
 import (
 	"log"
-	"os"
+	"strings"
+	"time"
 
 	"github.com/gofiber/contrib/websocket"
 	"github.com/gofiber/fiber/v2"
+	"github.com/gofiber/fiber/v2/middleware/cors"
 	"github.com/gofiber/fiber/v2/middleware/logger"
 	"github.com/gofiber/fiber/v2/middleware/recover"
 
@@ -19,11 +21,7 @@ import (
 )
 
 func main() {
-	cfgPath := os.Getenv("CONFIG_PATH")
-	if cfgPath == "" {
-		cfgPath = "config.yaml"
-	}
-	cfg, err := config.Load(cfgPath)
+	cfg, err := config.Load()
 	if err != nil {
 		log.Fatalf("config: %v", err)
 	}
@@ -48,6 +46,11 @@ func main() {
 		},
 	})
 
+	app.Use(cors.New(cors.Config{
+		AllowOrigins: strings.Join(cfg.Server.CORS.AllowOrigins, ","),
+		AllowMethods: "GET,POST,PUT,PATCH,DELETE,OPTIONS",
+		AllowHeaders: "Origin,Content-Type,Accept,Authorization,X-Api-Key",
+	}))
 	app.Use(logger.New())
 	app.Use(recover.New())
 
@@ -74,7 +77,18 @@ func main() {
 	adminGroup.Delete("/devices/:id", adminHandler.DeleteDevice)
 	adminGroup.Get("/devices/:id/weather/live", adminHandler.GetLiveWeather)
 	adminGroup.Get("/devices/:id/weather/history", adminHandler.GetWeatherHistory)
+	adminGroup.Get("/devices/:id/wifi/history", adminHandler.GetWifiHistory)
 	adminGroup.Post("/devices/:id/commands", adminHandler.SendCommand)
+	adminGroup.Get("/logs", adminHandler.ListLogs)
+
+	// App-level RTT (WS ping/pong), not ICMP — upserts devices.rtt_ms.
+	go func() {
+		t := time.NewTicker(15 * time.Second)
+		defer t.Stop()
+		for range t.C {
+			deviceHub.ProbeRTT()
+		}
+	}()
 
 	log.Printf("Server starting on port %s", cfg.Server.Port)
 	log.Fatal(app.Listen(":" + cfg.Server.Port))

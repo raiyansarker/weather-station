@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react'
+import { useMemo, useState, type ReactNode } from 'react'
 import Alert from '@mui/material/Alert'
 import Box from '@mui/material/Box'
 import Button from '@mui/material/Button'
@@ -16,18 +16,23 @@ import Stack from '@mui/material/Stack'
 import Typography from '@mui/material/Typography'
 import ArrowBackIcon from '@mui/icons-material/ArrowBack'
 import { Link as RouterLink, Navigate, useNavigate, useParams } from 'react-router-dom'
-import { use$ } from '@legendapp/state/react'
 
 import {
   useDeleteDeviceMutation,
   useDeviceQuery,
   useLiveWeatherQuery,
   useSendCommandMutation,
+  useWeatherHistoryQuery,
+  useWifiHistoryQuery,
 } from '../api/hooks'
+import type { ApiWeatherReading } from '../api/types'
+import { ChartPanel } from '../charts/ChartPanel'
+import { RssiChart } from '../charts/RssiChart'
+import { SingleDeviceClimateChart } from '../charts/TemperatureChart'
+import { DeviceLogsPanel } from '../components/DeviceLogsPanel'
 import { StatusChip } from '../components/StatusChip'
-import { formatTime } from '../data/demo'
+import { formatBeaconUptime, formatTime, type WeatherReading } from '../data/demo'
 import { useFleet } from '../fleet/FleetContext'
-import { auth$ } from '../state/auth'
 
 function Fact({ label, value }: { label: string; value: ReactNode }) {
   return (
@@ -68,17 +73,54 @@ function Stat({ label, value, hint }: { label: string; value: string; hint?: str
   )
 }
 
+function firmwareLabel(firmware: string | null | undefined): string {
+  if (!firmware) return '—'
+  return firmware.startsWith('v') ? firmware : `v${firmware}`
+}
+
+function toChartReading(r: ApiWeatherReading): WeatherReading {
+  return {
+    id: r.id,
+    deviceId: r.device_id,
+    recordedAt: r.recorded_at,
+    temperatureC: r.temperature_c,
+    relativeHumidityPct: r.relative_humidity_pct,
+    pressureHpa: r.pressure_hpa,
+    lightLevel: r.light_level,
+  }
+}
+
+function historyWindow() {
+  const to = new Date()
+  const from = new Date(to.getTime() - 12 * 60 * 60 * 1000)
+  return { from: from.toISOString(), to: to.toISOString() }
+}
+
 export function DeviceDetailPage() {
   const { deviceId = '' } = useParams()
   const navigate = useNavigate()
   const { settings } = useFleet()
-  const auth = use$(auth$)
+  const [confirmRemove, setConfirmRemove] = useState(false)
+  const [rebootLogsOpen, setRebootLogsOpen] = useState(false)
+  const [toast, setToast] = useState<string | null>(null)
+  const range = useMemo(() => historyWindow(), [])
+
   const deviceQuery = useDeviceQuery(deviceId)
   const liveQuery = useLiveWeatherQuery(deviceId, Boolean(deviceQuery.data))
+  const historyQuery = useWeatherHistoryQuery(
+    deviceId,
+    range.from,
+    range.to,
+    Boolean(deviceQuery.data),
+  )
+  const wifiHistoryQuery = useWifiHistoryQuery(
+    deviceId,
+    range.from,
+    range.to,
+    Boolean(deviceQuery.data),
+  )
   const deleteMutation = useDeleteDeviceMutation()
   const commandMutation = useSendCommandMutation()
-  const [confirmRemove, setConfirmRemove] = useState(false)
-  const [toast, setToast] = useState<string | null>(null)
 
   if (deviceQuery.isLoading) {
     return (
@@ -94,24 +136,35 @@ export function DeviceDetailPage() {
 
   const device = deviceQuery.data
   const offline = !device.online
-  const reading = liveQuery.data
-  const temp =
-    reading == null
-      ? '—'
-      : settings.temperatureUnit === 'f'
-        ? `${((reading.temperature_c * 9) / 5 + 32).toFixed(1)} °F`
-        : `${reading.temperature_c.toFixed(1)} °C`
-  const pressure =
-    reading == null
-      ? '—'
-      : settings.pressureUnit === 'inhg'
-        ? `${(reading.pressure_hpa * 0.02953).toFixed(2)} inHg`
-        : `${reading.pressure_hpa.toFixed(1)} hPa`
+  const live = liveQuery.data
+  const history = historyQuery.data ?? []
+  const historyReadings = history.map(toChartReading)
+  const chartReadings =
+    live != null
+      ? [...historyReadings.filter((r) => r.id !== live.id), toChartReading(live)]
+      : historyReadings
+  const latest: ApiWeatherReading | null =
+    live ??
+    (history.length > 0
+      ? [...history].sort((a, b) => b.recorded_at.localeCompare(a.recorded_at))[0]
+      : null)
+  const wifiSamples = (wifiHistoryQuery.data ?? []).map((r) => ({
+    at: r.recorded_at,
+    rssiDbm: r.rssi_dbm,
+  }))
 
-  async function queueCommand(name: 'ping' | 'reboot') {
+  const tempHint =
+    latest == null
+      ? 'No readings'
+      : settings.temperatureUnit === 'f'
+        ? `${((latest.temperature_c * 9) / 5 + 32).toFixed(1)} °F · ${latest.relative_humidity_pct.toFixed(0)} %RH`
+        : `${latest.temperature_c.toFixed(1)} °C · ${latest.relative_humidity_pct.toFixed(0)} %RH`
+
+  async function runCommand(name: 'ping' | 'reboot') {
     try {
       await commandMutation.mutateAsync({ deviceId: device.id, body: { name } })
       setToast(`${name} sent`)
+      if (name === 'reboot') setRebootLogsOpen(true)
     } catch (err) {
       setToast(err instanceof Error ? err.message : `Failed to send ${name}`)
     }
@@ -136,90 +189,203 @@ export function DeviceDetailPage() {
           alignItems={{ md: 'flex-start' }}
           justifyContent="space-between"
         >
-          <Box>
-            <Stack direction="row" spacing={1.25} alignItems="center" sx={{ mb: 0.5 }}>
+          <Box sx={{ minWidth: 0 }}>
+            <Stack direction="row" spacing={1.25} alignItems="center" flexWrap="wrap" useFlexGap>
               <Typography variant="h5" component="h1">
                 {device.name}
               </Typography>
               <StatusChip status={device.online ? 'online' : 'offline'} />
             </Stack>
-            <Typography
-              variant="body2"
-              color="text.secondary"
-              sx={{ fontFamily: 'ui-monospace, monospace' }}
-            >
-              {device.id}
+            <Typography variant="body2" color="text.secondary" sx={{ mt: 0.75 }}>
+              <Mono>{device.device_id}</Mono>
+              {device.location ? (
+                <>
+                  {' · '}
+                  {device.location}
+                </>
+              ) : null}
             </Typography>
           </Box>
 
-          <ButtonGroup variant="outlined" size="small">
-            <Button disabled={offline || commandMutation.isPending} onClick={() => void queueCommand('ping')}>
-              Ping
-            </Button>
-            <Button
-              disabled={offline || commandMutation.isPending}
-              onClick={() => void queueCommand('reboot')}
+          <Stack spacing={1} alignItems={{ xs: 'stretch', md: 'flex-end' }}>
+            <Stack
+              direction="row"
+              spacing={1}
+              flexWrap="wrap"
+              useFlexGap
+              justifyContent={{ md: 'flex-end' }}
             >
-              Reboot
-            </Button>
-            <Button color="error" onClick={() => setConfirmRemove(true)}>
-              Remove
-            </Button>
-          </ButtonGroup>
+              <ButtonGroup variant="outlined" disabled={offline || commandMutation.isPending}>
+                <Button onClick={() => void runCommand('ping')}>Ping</Button>
+                <Button onClick={() => void runCommand('reboot')}>Reboot</Button>
+              </ButtonGroup>
+              <ButtonGroup variant="outlined">
+                <Button component={RouterLink} to={`/logs?device=${device.id}`}>
+                  Logs
+                </Button>
+                <Button component={RouterLink} to={`/history?device=${device.id}`}>
+                  History
+                </Button>
+              </ButtonGroup>
+              <Button variant="contained" color="error" onClick={() => setConfirmRemove(true)}>
+                Remove
+              </Button>
+            </Stack>
+            {offline ? (
+              <Typography variant="caption" color="text.secondary">
+                Commands disabled while offline
+              </Typography>
+            ) : null}
+          </Stack>
         </Stack>
       </Box>
 
-      {liveQuery.isError && (
-        <Alert severity="info">No live reading yet for this device.</Alert>
+      {(liveQuery.isError || historyQuery.isError) && (
+        <Alert severity="warning">
+          {liveQuery.isError && liveQuery.error instanceof Error
+            ? liveQuery.error.message
+            : historyQuery.error instanceof Error
+              ? historyQuery.error.message
+              : 'Failed to load readings'}
+        </Alert>
       )}
 
-      <Grid container spacing={1.5}>
-        <Grid size={{ xs: 6, sm: 3 }}>
-          <Stat label="Temperature" value={temp} />
-        </Grid>
-        <Grid size={{ xs: 6, sm: 3 }}>
-          <Stat
-            label="Humidity"
-            value={
-              reading ? `${reading.relative_humidity_pct.toFixed(0)} %` : '—'
+      <Box
+        sx={{
+          display: 'grid',
+          gap: 1.5,
+          gridTemplateColumns: {
+            xs: 'repeat(2, minmax(0, 1fr))',
+            sm: 'repeat(3, minmax(0, 1fr))',
+            md: 'repeat(5, minmax(0, 1fr))',
+          },
+        }}
+      >
+        <Stat
+          label="Latency"
+          value={
+            offline ? 'timeout' : device.rtt_ms != null ? `${device.rtt_ms} ms` : '—'
+          }
+        />
+        <Stat
+          label="Wi‑Fi signal"
+          value={device.wifi_rssi_dbm != null ? `${device.wifi_rssi_dbm} dBm` : '—'}
+          hint={device.ssid || undefined}
+        />
+        <Stat
+          label="Uptime"
+          value={device.uptime_sec != null ? formatBeaconUptime(device.uptime_sec) : '—'}
+        />
+        <Stat label="Firmware" value={firmwareLabel(device.firmware)} />
+        <Stat
+          label="Last seen"
+          value={device.last_seen_at ? formatTime(device.last_seen_at) : '—'}
+          hint={tempHint}
+        />
+      </Box>
+
+      <Grid container spacing={2}>
+        <Grid size={{ xs: 12, md: 7 }}>
+          <ChartPanel
+            title="Climate"
+            subtitle={`Temperature ${settings.temperatureUnit === 'f' ? '°F' : '°C'} and humidity · last 12h`}
+            action={
+              <Button component={RouterLink} to={`/history?device=${device.id}`} size="small">
+                All readings
+              </Button>
             }
-          />
+          >
+            {historyQuery.isLoading ? (
+              <Box sx={{ display: 'flex', justifyContent: 'center', py: 6 }}>
+                <CircularProgress size={28} />
+              </Box>
+            ) : chartReadings.length > 1 ? (
+              <SingleDeviceClimateChart
+                readings={chartReadings}
+                temperatureUnit={settings.temperatureUnit}
+                height={260}
+              />
+            ) : (
+              <Box sx={{ px: 1.5, py: 4 }}>
+                <Typography variant="body2" color="text.secondary" textAlign="center">
+                  Not enough readings to chart yet.
+                </Typography>
+              </Box>
+            )}
+          </ChartPanel>
         </Grid>
-        <Grid size={{ xs: 6, sm: 3 }}>
-          <Stat label="Pressure" value={pressure} />
-        </Grid>
-        <Grid size={{ xs: 6, sm: 3 }}>
-          <Stat
-            label="Light"
-            value={reading ? String(reading.light_level) : '—'}
-            hint={reading ? formatTime(reading.recorded_at) : undefined}
-          />
+        <Grid size={{ xs: 12, md: 5 }}>
+          <ChartPanel
+            title="Wi‑Fi signal"
+            subtitle={device.ssid ? `RSSI · ${device.ssid}` : 'RSSI from status samples · last 12h'}
+            action={
+              <Button component={RouterLink} to={`/logs?device=${device.id}`} size="small">
+                Logs
+              </Button>
+            }
+          >
+            {wifiHistoryQuery.isLoading ? (
+              <Box sx={{ display: 'flex', justifyContent: 'center', py: 6 }}>
+                <CircularProgress size={28} />
+              </Box>
+            ) : wifiSamples.length > 0 ? (
+              <RssiChart samples={wifiSamples} height={260} />
+            ) : (
+              <Box sx={{ px: 1.5, py: 4 }}>
+                <Typography variant="body2" color="text.secondary" textAlign="center">
+                  No signal samples for this device yet.
+                </Typography>
+              </Box>
+            )}
+          </ChartPanel>
         </Grid>
       </Grid>
 
-      <Paper variant="outlined" sx={{ p: 2.5 }}>
-        <Typography variant="subtitle1" sx={{ mb: 1 }}>
-          Device
-        </Typography>
-        <Fact label="Location" value={device.location || '—'} />
-        <Fact label="Registry status" value={device.status} />
-        <Fact
-          label="Last seen"
-          value={device.last_seen_at ? formatTime(device.last_seen_at) : '—'}
-        />
-        <Fact label="Created" value={formatTime(device.created_at)} />
-        <Fact label="Admin API" value={<Mono>{auth.apiBaseUrl}</Mono>} />
-        <Fact
-          label="Public key (SPKI)"
-          value={<Mono>{device.public_key_spki.slice(0, 48)}…</Mono>}
-        />
-      </Paper>
+      <Grid container spacing={2}>
+        <Grid size={{ xs: 12, md: 6 }}>
+          <Paper variant="outlined" sx={{ p: 2.5, height: '100%' }}>
+            <Typography variant="subtitle1" sx={{ mb: 1 }}>
+              Network
+            </Typography>
+            <Fact label="IP address" value={device.ip ? <Mono>{device.ip}</Mono> : '—'} />
+            <Fact label="SSID" value={device.ssid || '—'} />
+            <Fact
+              label="Wi‑Fi RSSI"
+              value={device.wifi_rssi_dbm != null ? `${device.wifi_rssi_dbm} dBm` : '—'}
+            />
+            <Fact
+              label="RTT"
+              value={device.rtt_ms != null ? `${device.rtt_ms} ms` : '—'}
+            />
+          </Paper>
+        </Grid>
+        <Grid size={{ xs: 12, md: 6 }}>
+          <Paper variant="outlined" sx={{ p: 2.5, height: '100%' }}>
+            <Typography variant="subtitle1" sx={{ mb: 1 }}>
+              Device
+            </Typography>
+            <Fact label="Firmware" value={firmwareLabel(device.firmware)} />
+            <Fact
+              label="Uptime"
+              value={device.uptime_sec != null ? formatBeaconUptime(device.uptime_sec) : '—'}
+            />
+            <Fact label="Location" value={device.location || '—'} />
+            <Fact label="Registry status" value={device.status} />
+            <Fact
+              label="Last seen"
+              value={device.last_seen_at ? formatTime(device.last_seen_at) : '—'}
+            />
+            <Fact label="Created" value={formatTime(device.created_at)} />
+          </Paper>
+        </Grid>
+      </Grid>
 
       <Dialog open={confirmRemove} onClose={() => setConfirmRemove(false)}>
         <DialogTitle>Remove device?</DialogTitle>
         <DialogContent>
           <DialogContentText>
-            Remove <strong>{device.name}</strong> and its stored readings from the backend.
+            Remove <strong>{device.name}</strong> ({device.device_id}) and its stored readings from
+            the backend.
           </DialogContentText>
         </DialogContent>
         <DialogActions>
@@ -238,10 +404,18 @@ export function DeviceDetailPage() {
               })
             }}
           >
-            Remove
+            Remove device
           </Button>
         </DialogActions>
       </Dialog>
+
+      <DeviceLogsPanel
+        open={rebootLogsOpen}
+        deviceId={device.id}
+        deviceName={device.name}
+        title="Reboot · device logs"
+        onClose={() => setRebootLogsOpen(false)}
+      />
 
       <Snackbar
         open={Boolean(toast)}

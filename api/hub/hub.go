@@ -4,16 +4,17 @@ import (
 	"encoding/json"
 	"fmt"
 	"sync"
+	"time"
 
 	"github.com/gofiber/contrib/websocket"
 )
 
 // Conn wraps a websocket connection with a write mutex.
 type Conn struct {
-	WS        *websocket.Conn
-	DeviceID  string
-	writeMu   sync.Mutex
-	closing   bool
+	WS       *websocket.Conn
+	DeviceID string
+	writeMu  sync.Mutex
+	closing  bool
 }
 
 func (c *Conn) WriteJSON(v any) error {
@@ -81,6 +82,24 @@ func (h *Hub) IsOnline(deviceID string) bool {
 	return ok
 }
 
+// OnlineIDs returns ULID keys for currently connected devices.
+func (h *Hub) OnlineIDs() []string {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	out := make([]string, 0, len(h.devices))
+	for id := range h.devices {
+		out = append(out, id)
+	}
+	return out
+}
+
+// CountOnline returns the number of connected sessions.
+func (h *Hub) CountOnline() int {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return len(h.devices)
+}
+
 // SendJSON sends a JSON payload to a connected device.
 func (h *Hub) SendJSON(deviceID string, v any) error {
 	h.mu.RLock()
@@ -94,6 +113,35 @@ func (h *Hub) SendJSON(deviceID string, v any) error {
 		return err
 	}
 	return conn.WriteMessage(websocket.TextMessage, data)
+}
+
+// BroadcastJSON sends v to every connected device.
+func (h *Hub) BroadcastJSON(v any) {
+	data, err := json.Marshal(v)
+	if err != nil {
+		return
+	}
+	h.mu.RLock()
+	conns := make([]*Conn, 0, len(h.devices))
+	for _, c := range h.devices {
+		conns = append(conns, c)
+	}
+	h.mu.RUnlock()
+	for _, c := range conns {
+		_ = c.WriteMessage(websocket.TextMessage, data)
+	}
+}
+
+// ProbeRTT sends an application-level ping to every connected device.
+// Devices echo the same ts on pong; the WS handler measures RTT and upserts rtt_ms.
+func (h *Hub) ProbeRTT() {
+	ts := time.Now().UnixMilli()
+	id := fmt.Sprintf("rtt-%d", ts)
+	h.BroadcastJSON(map[string]any{
+		"type": "ping",
+		"id":   id,
+		"ts":   ts,
+	})
 }
 
 var ErrDeviceOffline = fmt.Errorf("device offline")

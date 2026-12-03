@@ -5,16 +5,28 @@ import {
   type UseQueryOptions,
 } from '@tanstack/react-query'
 
+import { ApiError } from './client'
 import {
   createDevice,
   deleteDevice,
   getDevice,
   getLiveWeather,
   getWeatherHistory,
+  getWifiHistory,
   listDevices,
+  listLogs,
   sendDeviceCommand,
 } from './devices'
-import type { CreateDeviceBody, SendCommandBody } from './types'
+import type { ApiWeatherReading, CreateDeviceBody, ListLogsParams, SendCommandBody } from './types'
+
+/** Live fleet state — online status, last seen. */
+export const REFRESH_DEVICES_MS = 5_000
+/** Live reading for open device detail. */
+export const REFRESH_LIVE_MS = 5_000
+/** Device log tail. */
+export const REFRESH_LOGS_MS = 10_000
+/** History ranges are heavier; refresh slowly. */
+export const REFRESH_HISTORY_MS = 60_000
 
 export const deviceKeys = {
   all: ['devices'] as const,
@@ -23,6 +35,13 @@ export const deviceKeys = {
   live: (id: string) => [...deviceKeys.all, 'live', id] as const,
   history: (id: string, from: string, to: string) =>
     [...deviceKeys.all, 'history', id, from, to] as const,
+  wifiHistory: (id: string, from: string, to: string) =>
+    [...deviceKeys.all, 'wifi-history', id, from, to] as const,
+}
+
+export const logKeys = {
+  all: ['logs'] as const,
+  list: (params: ListLogsParams) => [...logKeys.all, 'list', params] as const,
 }
 
 export function useDevicesQuery(
@@ -31,6 +50,7 @@ export function useDevicesQuery(
   return useQuery({
     queryKey: deviceKeys.list(),
     queryFn: listDevices,
+    refetchInterval: REFRESH_DEVICES_MS,
     ...options,
   })
 }
@@ -43,6 +63,7 @@ export function useDeviceQuery(
     queryKey: deviceKeys.detail(id),
     queryFn: () => getDevice(id),
     enabled: Boolean(id),
+    refetchInterval: REFRESH_DEVICES_MS,
     ...options,
   })
 }
@@ -50,9 +71,18 @@ export function useDeviceQuery(
 export function useLiveWeatherQuery(deviceId: string, enabled = true) {
   return useQuery({
     queryKey: deviceKeys.live(deviceId),
-    queryFn: () => getLiveWeather(deviceId),
+    queryFn: async (): Promise<ApiWeatherReading | null> => {
+      try {
+        return await getLiveWeather(deviceId)
+      } catch (err) {
+        // No readings yet is empty state, not a hard failure.
+        if (err instanceof ApiError && err.status === 404) return null
+        throw err
+      }
+    },
     enabled: Boolean(deviceId) && enabled,
-    refetchInterval: 30_000,
+    refetchInterval: REFRESH_LIVE_MS,
+    retry: 1,
   })
 }
 
@@ -61,6 +91,27 @@ export function useWeatherHistoryQuery(deviceId: string, from: string, to: strin
     queryKey: deviceKeys.history(deviceId, from, to),
     queryFn: () => getWeatherHistory(deviceId, from, to),
     enabled: Boolean(deviceId && from && to) && enabled,
+    refetchInterval: REFRESH_HISTORY_MS,
+    staleTime: REFRESH_HISTORY_MS,
+  })
+}
+
+export function useWifiHistoryQuery(deviceId: string, from: string, to: string, enabled = true) {
+  return useQuery({
+    queryKey: deviceKeys.wifiHistory(deviceId, from, to),
+    queryFn: () => getWifiHistory(deviceId, from, to),
+    enabled: Boolean(deviceId && from && to) && enabled,
+    refetchInterval: REFRESH_HISTORY_MS,
+    staleTime: REFRESH_HISTORY_MS,
+  })
+}
+
+export function useLogsQuery(params: ListLogsParams, enabled = true) {
+  return useQuery({
+    queryKey: logKeys.list(params),
+    queryFn: () => listLogs(params),
+    enabled,
+    refetchInterval: REFRESH_LOGS_MS,
   })
 }
 
@@ -80,6 +131,7 @@ export function useDeleteDeviceMutation() {
     mutationFn: (id: string) => deleteDevice(id),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: deviceKeys.all })
+      void qc.invalidateQueries({ queryKey: logKeys.all })
     },
   })
 }

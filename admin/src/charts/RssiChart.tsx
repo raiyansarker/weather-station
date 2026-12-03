@@ -1,26 +1,28 @@
 import { useMemo } from 'react'
 import { LineChart } from '@mui/x-charts/LineChart'
 
-import type { DeviceBeacon } from '../data/demo'
 import { chartColors } from './colors'
 import { formatChartTime } from './format'
 
+export type RssiSample = {
+  at: string
+  rssiDbm: number
+}
+
 type Props = {
-  beacons: DeviceBeacon[]
+  samples: RssiSample[]
   height?: number
 }
 
-export function RssiChart({ beacons, height = 220 }: Props) {
+export function RssiChart({ samples, height = 220 }: Props) {
   const dataset = useMemo(() => {
-    return [...beacons]
-      .filter((b) => b.rssiDbm != null)
+    return [...samples]
       .sort((a, b) => a.at.localeCompare(b.at))
-      .map((b) => ({
-        t: new Date(b.at),
-        rssi: b.rssiDbm as number,
-        heap: b.freeHeapKb,
+      .map((s) => ({
+        t: new Date(s.at),
+        rssi: s.rssiDbm,
       }))
-  }, [beacons])
+  }, [samples])
 
   if (dataset.length === 0) {
     return null

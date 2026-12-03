@@ -9,6 +9,8 @@ const (
 	TypeChallenge     = "challenge"
 	TypeAuth          = "auth"
 	TypeTelemetry     = "telemetry"
+	TypeLog           = "log"
+	TypeStatus        = "status"
 	TypeCommand       = "command"
 	TypeCommandResult = "command_result"
 	TypeError         = "error"
@@ -41,6 +43,28 @@ type TelemetryFrame struct {
 	LightLevel          int       `json:"light_level"`
 }
 
+// LogFrame is a device-emitted log line stored for the admin Logs view.
+type LogFrame struct {
+	Type       string          `json:"type"`
+	RecordedAt time.Time       `json:"recorded_at,omitempty"`
+	Level      string          `json:"level"`
+	Source     string          `json:"source,omitempty"`
+	Message    string          `json:"message"`
+	Fields     json.RawMessage `json:"fields,omitempty"`
+}
+
+// StatusFrame is a live device snapshot. Server upserts onto the devices row
+// (not appended as history).
+type StatusFrame struct {
+	Type        string `json:"type"`
+	WifiRssiDbm *int   `json:"wifi_rssi_dbm,omitempty"`
+	FreeHeapKb  *int   `json:"free_heap_kb,omitempty"`
+	UptimeSec   *int   `json:"uptime_sec,omitempty"`
+	Firmware    string `json:"firmware,omitempty"`
+	IP          string `json:"ip,omitempty"`
+	SSID        string `json:"ssid,omitempty"`
+}
+
 type CommandFrame struct {
 	Type    string          `json:"type"`
 	ID      string          `json:"id"`
@@ -49,10 +73,11 @@ type CommandFrame struct {
 }
 
 type CommandResultFrame struct {
-	Type  string `json:"type"`
-	ID    string `json:"id"`
-	OK    bool   `json:"ok"`
-	Error string `json:"error,omitempty"`
+	Type    string          `json:"type"`
+	ID      string          `json:"id"`
+	OK      bool            `json:"ok"`
+	Error   string          `json:"error,omitempty"`
+	Payload json.RawMessage `json:"payload,omitempty"`
 }
 
 type ErrorFrame struct {
@@ -60,8 +85,11 @@ type ErrorFrame struct {
 	Message string `json:"message"`
 }
 
+// PingPongFrame is an application-level RTT probe (not ICMP).
 type PingPongFrame struct {
 	Type string `json:"type"`
+	ID   string `json:"id,omitempty"`
+	TS   int64  `json:"ts,omitempty"` // unix milliseconds when server sent the ping
 }
 
 // AllowedCommands are the v1 command names the admin API may send.

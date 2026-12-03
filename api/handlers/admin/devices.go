@@ -8,6 +8,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/oklog/ulid/v2"
 	"github.com/raiyan/weather-station/api/database"
 	"github.com/raiyan/weather-station/api/hub"
 	"github.com/raiyan/weather-station/api/models"
@@ -28,22 +29,23 @@ func (h *Handler) CreateDevice(c *fiber.Ctx) error {
 			Code:  fiber.StatusBadRequest,
 		})
 	}
-	if req.ID == "" || req.Name == "" || req.PublicKeySpki == "" {
+	if req.DeviceID == "" || req.Name == "" || req.PublicKeySpki == "" {
 		return c.Status(fiber.StatusBadRequest).JSON(models.ErrorResponse{
-			Error: "id, name, and public_key_spki are required",
+			Error: "device_id, name, and public_key_spki are required",
 			Code:  fiber.StatusBadRequest,
 		})
 	}
 
 	device, err := h.Queries.CreateDevice(c.Context(), database.CreateDeviceParams{
-		ID:            req.ID,
+		ID:            ulid.Make().String(),
+		DeviceID:      req.DeviceID,
 		Name:          req.Name,
 		PublicKeySpki: req.PublicKeySpki,
 		Location:      req.Location,
 	})
 	if err != nil {
 		return c.Status(fiber.StatusConflict).JSON(models.ErrorResponse{
-			Error: "Failed to create device (id may already exist)",
+			Error: "Failed to create device (device_id may already exist)",
 			Code:  fiber.StatusConflict,
 		})
 	}
@@ -103,6 +105,7 @@ func (h *Handler) DeleteDevice(c *fiber.Ctx) error {
 			Code:  fiber.StatusInternalServerError,
 		})
 	}
+	_ = h.Queries.DeleteWifiReadingsByDevice(c.Context(), id)
 	if err := h.Queries.DeleteDevice(c.Context(), id); err != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(models.ErrorResponse{
 			Error: "Failed to delete device",
@@ -129,9 +132,15 @@ func (h *Handler) GetLiveWeather(c *fiber.Ctx) error {
 
 	reading, err := h.Queries.GetLiveWeatherByDevice(c.Context(), id)
 	if err != nil {
-		return c.Status(fiber.StatusNotFound).JSON(models.ErrorResponse{
-			Error: "No live reading exists",
-			Code:  fiber.StatusNotFound,
+		if errors.Is(err, pgx.ErrNoRows) {
+			return c.Status(fiber.StatusNotFound).JSON(models.ErrorResponse{
+				Error: "No live reading exists",
+				Code:  fiber.StatusNotFound,
+			})
+		}
+		return c.Status(fiber.StatusInternalServerError).JSON(models.ErrorResponse{
+			Error: "Failed to fetch live reading",
+			Code:  fiber.StatusInternalServerError,
 		})
 	}
 	return c.JSON(toWeatherReading(reading))
@@ -184,6 +193,57 @@ func (h *Handler) GetWeatherHistory(c *fiber.Ctx) error {
 	out := make([]models.WeatherReading, len(readings))
 	for i, r := range readings {
 		out[i] = toWeatherReading(r)
+	}
+	return c.JSON(out)
+}
+
+func (h *Handler) GetWifiHistory(c *fiber.Ctx) error {
+	id := c.Params("id")
+	fromStr := c.Query("from")
+	toStr := c.Query("to")
+	if fromStr == "" || toStr == "" {
+		return c.Status(fiber.StatusBadRequest).JSON(models.ErrorResponse{
+			Error: "Must provide both 'from' and 'to' timestamp parameters",
+			Code:  fiber.StatusBadRequest,
+		})
+	}
+	from, errFrom := time.Parse(time.RFC3339, fromStr)
+	to, errTo := time.Parse(time.RFC3339, toStr)
+	if errFrom != nil || errTo != nil {
+		return c.Status(fiber.StatusBadRequest).JSON(models.ErrorResponse{
+			Error: "Invalid timestamp format, must use RFC3339",
+			Code:  fiber.StatusBadRequest,
+		})
+	}
+
+	if _, err := h.Queries.GetDeviceByID(c.Context(), id); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return c.Status(fiber.StatusNotFound).JSON(models.ErrorResponse{
+				Error: "Device not found",
+				Code:  fiber.StatusNotFound,
+			})
+		}
+		return c.Status(fiber.StatusInternalServerError).JSON(models.ErrorResponse{
+			Error: "Failed to get device",
+			Code:  fiber.StatusInternalServerError,
+		})
+	}
+
+	readings, err := h.Queries.GetWifiHistoryByDevice(c.Context(), database.GetWifiHistoryByDeviceParams{
+		DeviceID:     id,
+		RecordedAt:   pgtype.Timestamptz{Time: from, Valid: true},
+		RecordedAt_2: pgtype.Timestamptz{Time: to, Valid: true},
+	})
+	if err != nil {
+		return c.Status(fiber.StatusInternalServerError).JSON(models.ErrorResponse{
+			Error: "Failed to fetch wifi history",
+			Code:  fiber.StatusInternalServerError,
+		})
+	}
+
+	out := make([]models.WifiReading, len(readings))
+	for i, r := range readings {
+		out[i] = toWifiReading(r)
 	}
 	return c.JSON(out)
 }
@@ -253,6 +313,7 @@ func (h *Handler) SendCommand(c *fiber.Ctx) error {
 func toDeviceModel(d database.Device, online bool) models.Device {
 	out := models.Device{
 		ID:            d.ID,
+		DeviceID:      d.DeviceID,
 		Name:          d.Name,
 		PublicKeySpki: d.PublicKeySpki,
 		Location:      d.Location,
@@ -264,7 +325,55 @@ func toDeviceModel(d database.Device, online bool) models.Device {
 		t := d.LastSeenAt.Time
 		out.LastSeenAt = &t
 	}
+	if d.WifiRssiDbm.Valid {
+		v := int(d.WifiRssiDbm.Int32)
+		out.WifiRssiDbm = &v
+	}
+	if d.RttMs.Valid {
+		v := int(d.RttMs.Int32)
+		out.RttMs = &v
+	}
+	if d.FreeHeapKb.Valid {
+		v := int(d.FreeHeapKb.Int32)
+		out.FreeHeapKb = &v
+	}
+	if d.UptimeSec.Valid {
+		v := int(d.UptimeSec.Int32)
+		out.UptimeSec = &v
+	}
+	if d.Firmware.Valid {
+		s := d.Firmware.String
+		out.Firmware = &s
+	}
+	if d.Ip.Valid {
+		s := d.Ip.String
+		out.IP = &s
+	}
+	if d.Ssid.Valid {
+		s := d.Ssid.String
+		out.SSID = &s
+	}
+	if d.StatusAt.Valid {
+		t := d.StatusAt.Time
+		out.StatusAt = &t
+	}
 	return out
+}
+
+func toWifiReading(r database.WifiReading) models.WifiReading {
+	id := ""
+	if r.ID.Valid {
+		if u, err := uuid.FromBytes(r.ID.Bytes[:]); err == nil {
+			id = u.String()
+		}
+	}
+	return models.WifiReading{
+		ID:         id,
+		DeviceID:   r.DeviceID,
+		RecordedAt: r.RecordedAt.Time,
+		RssiDbm:    int(r.RssiDbm),
+		SSID:       r.Ssid,
+	}
 }
 
 func toWeatherReading(r database.WeatherReading) models.WeatherReading {

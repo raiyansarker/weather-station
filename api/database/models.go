@@ -10,12 +10,31 @@ import (
 
 type Device struct {
 	ID            string             `json:"id"`
+	DeviceID      string             `json:"device_id"`
 	Name          string             `json:"name"`
 	PublicKeySpki string             `json:"public_key_spki"`
 	Location      string             `json:"location"`
 	Status        string             `json:"status"`
 	CreatedAt     pgtype.Timestamptz `json:"created_at"`
 	LastSeenAt    pgtype.Timestamptz `json:"last_seen_at"`
+	WifiRssiDbm   pgtype.Int4        `json:"wifi_rssi_dbm"`
+	RttMs         pgtype.Int4        `json:"rtt_ms"`
+	FreeHeapKb    pgtype.Int4        `json:"free_heap_kb"`
+	UptimeSec     pgtype.Int4        `json:"uptime_sec"`
+	Firmware      pgtype.Text        `json:"firmware"`
+	Ip            pgtype.Text        `json:"ip"`
+	Ssid          pgtype.Text        `json:"ssid"`
+	StatusAt      pgtype.Timestamptz `json:"status_at"`
+}
+
+type DeviceLog struct {
+	ID         pgtype.UUID        `json:"id"`
+	RecordedAt pgtype.Timestamptz `json:"recorded_at"`
+	DeviceID   string             `json:"device_id"`
+	Level      string             `json:"level"`
+	Source     string             `json:"source"`
+	Message    string             `json:"message"`
+	Fields     []byte             `json:"fields"`
 }
 
 type WeatherReading struct {
@@ -26,4 +45,12 @@ type WeatherReading struct {
 	RelativeHumidityPct float64            `json:"relative_humidity_pct"`
 	PressureHpa         float64            `json:"pressure_hpa"`
 	LightLevel          int32              `json:"light_level"`
+}
+
+type WifiReading struct {
+	RecordedAt pgtype.Timestamptz `json:"recorded_at"`
+	ID         pgtype.UUID        `json:"id"`
+	DeviceID   string             `json:"device_id"`
+	RssiDbm    int32              `json:"rssi_dbm"`
+	Ssid       string             `json:"ssid"`
 }

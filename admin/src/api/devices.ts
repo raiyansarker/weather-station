@@ -1,8 +1,11 @@
 import { apiFetch } from './client'
 import type {
   ApiDevice,
+  ApiDeviceLogList,
   ApiWeatherReading,
+  ApiWifiReading,
   CreateDeviceBody,
+  ListLogsParams,
   SendCommandBody,
 } from './types'
 
@@ -40,6 +43,13 @@ export function getWeatherHistory(deviceId: string, from: string, to: string) {
   )
 }
 
+export function getWifiHistory(deviceId: string, from: string, to: string) {
+  const params = new URLSearchParams({ from, to })
+  return apiFetch<ApiWifiReading[]>(
+    `/api/v1/admin/devices/${encodeURIComponent(deviceId)}/wifi/history?${params}`,
+  )
+}
+
 export function sendDeviceCommand(deviceId: string, body: SendCommandBody) {
   return apiFetch<{ message: string; command_id: string; name: string }>(
     `/api/v1/admin/devices/${encodeURIComponent(deviceId)}/commands`,
@@ -48,4 +58,16 @@ export function sendDeviceCommand(deviceId: string, body: SendCommandBody) {
       body: JSON.stringify(body),
     },
   )
+}
+
+export function listLogs(params: ListLogsParams = {}) {
+  const q = new URLSearchParams()
+  if (params.device_id) q.set('device_id', params.device_id)
+  if (params.level) q.set('level', params.level)
+  if (params.source) q.set('source', params.source)
+  if (params.q) q.set('q', params.q)
+  if (params.limit != null) q.set('limit', String(params.limit))
+  if (params.offset != null) q.set('offset', String(params.offset))
+  const qs = q.toString()
+  return apiFetch<ApiDeviceLogList>(`/api/v1/admin/logs${qs ? `?${qs}` : ''}`)
 }

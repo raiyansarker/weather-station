@@ -31,6 +31,7 @@ import DeleteOutlineIcon from '@mui/icons-material/DeleteOutline'
 import HistoryIcon from '@mui/icons-material/History'
 import MoreHorizIcon from '@mui/icons-material/MoreHoriz'
 import OpenInNewIcon from '@mui/icons-material/OpenInNew'
+import ReceiptLongIcon from '@mui/icons-material/ReceiptLong'
 import RestartAltIcon from '@mui/icons-material/RestartAlt'
 import NetworkPingIcon from '@mui/icons-material/NetworkPing'
 import { Link as RouterLink, useNavigate } from 'react-router-dom'
@@ -42,17 +43,25 @@ import {
 } from '../api/hooks'
 import type { ApiDevice } from '../api/types'
 import { AddDeviceSheet } from '../components/AddDeviceSheet'
+import { DeviceLogsPanel } from '../components/DeviceLogsPanel'
 import { StatusChip } from '../components/StatusChip'
-import { formatTime, type DeviceStatus } from '../data/demo'
+import { formatBeaconUptime, formatTime, type DeviceStatus } from '../data/demo'
+import { useFleet } from '../fleet/FleetContext'
 
-type OnlineFilter = 'all' | DeviceStatus
+type OnlineFilter = 'all' | 'online' | 'offline'
 
 function deviceStatus(d: ApiDevice): DeviceStatus {
   return d.online ? 'online' : 'offline'
 }
 
+function firmwareLabel(firmware: string | null | undefined): string {
+  if (!firmware) return '—'
+  return firmware.startsWith('v') ? firmware : `v${firmware}`
+}
+
 export function DevicesPage() {
   const navigate = useNavigate()
+  const { settings } = useFleet()
   const devicesQuery = useDevicesQuery()
   const deleteMutation = useDeleteDeviceMutation()
   const commandMutation = useSendCommandMutation()
@@ -64,6 +73,7 @@ export function DevicesPage() {
   const [menuAnchor, setMenuAnchor] = useState<null | HTMLElement>(null)
   const [menuDevice, setMenuDevice] = useState<ApiDevice | null>(null)
   const [removeTarget, setRemoveTarget] = useState<ApiDevice | null>(null)
+  const [rebootLogsDevice, setRebootLogsDevice] = useState<ApiDevice | null>(null)
 
   const devices = devicesQuery.data ?? []
 
@@ -73,7 +83,10 @@ export function DevicesPage() {
       const st = deviceStatus(d)
       if (status !== 'all' && st !== status) return false
       if (!q) return true
-      const hay = [d.name, d.id, d.location].join(' ').toLowerCase()
+      const hay = [d.name, d.device_id, d.id, d.location, d.firmware, d.ip]
+        .filter(Boolean)
+        .join(' ')
+        .toLowerCase()
       return hay.includes(q)
     })
   }, [devices, query, status])
@@ -91,12 +104,12 @@ export function DevicesPage() {
 
   async function runCommand(name: 'ping' | 'reboot') {
     if (!menuDevice) return
-    const id = menuDevice.id
-    const label = menuDevice.name
+    const target = menuDevice
     closeMenu()
     try {
-      await commandMutation.mutateAsync({ deviceId: id, body: { name } })
-      setToast(`${name} sent · ${label}`)
+      await commandMutation.mutateAsync({ deviceId: target.id, body: { name } })
+      setToast(`${name} sent · ${target.name}`)
+      if (name === 'reboot') setRebootLogsDevice(target)
     } catch (err) {
       setToast(err instanceof Error ? err.message : `Failed to send ${name}`)
     }
@@ -120,7 +133,7 @@ export function DevicesPage() {
           </Button>
         </Stack>
         <Typography variant="body2" color="text.secondary">
-          Registered nodes from the admin API — open a device for readings and commands.
+          Registered nodes — open a device for detail, or use row actions.
         </Typography>
       </Box>
 
@@ -136,7 +149,7 @@ export function DevicesPage() {
         <TextField
           size="small"
           label="Search"
-          placeholder="name, id, location…"
+          placeholder="name, id, location, IP…"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           sx={{ minWidth: 220, flex: 1 }}
@@ -168,52 +181,91 @@ export function DevicesPage() {
                   <TableCell>Device</TableCell>
                   <TableCell>Status</TableCell>
                   <TableCell>Last seen</TableCell>
-                  <TableCell>Location</TableCell>
+                  <TableCell align="right">Latency</TableCell>
+                  <TableCell align="right">RSSI</TableCell>
+                  <TableCell>Firmware</TableCell>
                   <TableCell align="right" sx={{ width: 56 }} />
                 </TableRow>
               </TableHead>
               <TableBody>
-                {rows.map((d) => (
-                  <TableRow
-                    key={d.id}
-                    hover
-                    onClick={() => navigate(`/devices/${d.id}`)}
-                    sx={{ cursor: 'pointer' }}
-                  >
-                    <TableCell sx={{ minWidth: 200 }}>
-                      <Typography variant="body2" fontWeight={600}>
-                        {d.name}
-                      </Typography>
-                      <Typography
-                        variant="caption"
-                        color="text.secondary"
-                        display="block"
-                        sx={{ fontFamily: 'ui-monospace, monospace' }}
+                {rows.map((d) => {
+                  const highPing =
+                    settings.highlightHighPing &&
+                    d.rtt_ms != null &&
+                    d.rtt_ms > settings.highPingMs
+                  return (
+                    <TableRow
+                      key={d.id}
+                      hover
+                      onClick={() => navigate(`/devices/${d.id}`)}
+                      sx={{ cursor: 'pointer' }}
+                    >
+                      <TableCell sx={{ minWidth: 200 }}>
+                        <Typography variant="body2" fontWeight={600}>
+                          {d.name}
+                        </Typography>
+                        <Typography
+                          variant="caption"
+                          color="text.secondary"
+                          display="block"
+                          sx={{ fontFamily: 'ui-monospace, monospace' }}
+                        >
+                          {d.device_id}
+                        </Typography>
+                        {d.location ? (
+                          <Typography variant="caption" color="text.secondary" display="block">
+                            {d.location}
+                          </Typography>
+                        ) : null}
+                      </TableCell>
+                      <TableCell>
+                        <StatusChip status={deviceStatus(d)} />
+                      </TableCell>
+                      <TableCell sx={{ whiteSpace: 'nowrap' }}>
+                        <Typography variant="body2">
+                          {d.last_seen_at ? formatTime(d.last_seen_at) : '—'}
+                        </Typography>
+                        {d.uptime_sec != null ? (
+                          <Typography variant="caption" color="text.secondary">
+                            up {formatBeaconUptime(d.uptime_sec)}
+                          </Typography>
+                        ) : null}
+                      </TableCell>
+                      <TableCell
+                        align="right"
+                        sx={{
+                          color: highPing ? 'error.main' : 'inherit',
+                          fontWeight: highPing ? 600 : 400,
+                          whiteSpace: 'nowrap',
+                        }}
                       >
-                        {d.id}
-                      </Typography>
-                    </TableCell>
-                    <TableCell>
-                      <StatusChip status={deviceStatus(d)} />
-                    </TableCell>
-                    <TableCell sx={{ whiteSpace: 'nowrap' }}>
-                      {d.last_seen_at ? formatTime(d.last_seen_at) : '—'}
-                    </TableCell>
-                    <TableCell>{d.location || '—'}</TableCell>
-                    <TableCell align="right" onClick={(e) => e.stopPropagation()}>
-                      <IconButton
-                        size="small"
-                        aria-label={`Actions for ${d.name}`}
-                        onClick={(e) => openMenu(e, d)}
-                      >
-                        <MoreHorizIcon fontSize="small" />
-                      </IconButton>
-                    </TableCell>
-                  </TableRow>
-                ))}
+                        {d.online
+                          ? d.rtt_ms != null
+                            ? `${d.rtt_ms} ms`
+                            : '—'
+                          : 'timeout'}
+                      </TableCell>
+                      <TableCell align="right" sx={{ whiteSpace: 'nowrap' }}>
+                        {d.wifi_rssi_dbm != null ? `${d.wifi_rssi_dbm} dBm` : '—'}
+                      </TableCell>
+                      <TableCell sx={{ whiteSpace: 'nowrap' }}>
+                        <Typography variant="body2">{firmwareLabel(d.firmware)}</Typography>
+                      </TableCell>
+                      <TableCell align="right" onClick={(e) => e.stopPropagation()}>
+                        <IconButton
+                          size="small"
+                          aria-label={`Actions for ${d.name}`}
+                          onClick={(e) => openMenu(e, d)}
+                        >
+                          <MoreHorizIcon fontSize="small" />
+                        </IconButton>
+                      </TableCell>
+                    </TableRow>
+                  )
+                })}
                 {rows.length === 0 && (
                   <TableRow>
-                    <TableCell colSpan={5}>
+                    <TableCell colSpan={7}>
                       <Typography
                         variant="body2"
                         color="text.secondary"
@@ -257,6 +309,16 @@ export function DevicesPage() {
         </MenuItem>
         <MenuItem
           component={RouterLink}
+          to={menuDevice ? `/logs?device=${menuDevice.id}` : '/logs'}
+          onClick={closeMenu}
+        >
+          <ListItemIcon>
+            <ReceiptLongIcon fontSize="small" />
+          </ListItemIcon>
+          <ListItemText>View logs</ListItemText>
+        </MenuItem>
+        <MenuItem
+          component={RouterLink}
           to={menuDevice ? `/history?device=${menuDevice.id}` : '/history'}
           onClick={closeMenu}
         >
@@ -296,8 +358,8 @@ export function DevicesPage() {
         <DialogTitle>Remove device?</DialogTitle>
         <DialogContent>
           <DialogContentText>
-            Remove <strong>{removeTarget?.name}</strong> ({removeTarget?.id}) from the backend.
-            Weather readings for this device will be deleted.
+            Remove <strong>{removeTarget?.name}</strong> ({removeTarget?.device_id}) from the
+            backend. Weather readings for this device will be deleted.
           </DialogContentText>
         </DialogContent>
         <DialogActions>
@@ -334,6 +396,14 @@ export function DevicesPage() {
           setToast(`Added ${id}`)
           navigate(`/devices/${id}`)
         }}
+      />
+
+      <DeviceLogsPanel
+        open={Boolean(rebootLogsDevice)}
+        deviceId={rebootLogsDevice?.id ?? ''}
+        deviceName={rebootLogsDevice?.name ?? ''}
+        title="Reboot · device logs"
+        onClose={() => setRebootLogsDevice(null)}
       />
 
       <Snackbar

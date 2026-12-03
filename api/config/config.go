@@ -3,56 +3,91 @@ package config
 import (
 	"fmt"
 	"os"
+	"strings"
 
-	"gopkg.in/yaml.v3"
+	"github.com/joho/godotenv"
 )
 
 type Config struct {
-	Admin    AdminConfig    `yaml:"admin"`
-	Server   ServerConfig   `yaml:"server"`
-	Database DatabaseConfig `yaml:"database"`
+	Admin    AdminConfig
+	Server   ServerConfig
+	Database DatabaseConfig
 }
 
 type AdminConfig struct {
-	MasterPassword string `yaml:"master_password"`
+	MasterPassword string
 }
 
 type ServerConfig struct {
-	Port string `yaml:"port"`
+	Port string
+	CORS CORSConfig
+}
+
+type CORSConfig struct {
+	AllowOrigins []string
 }
 
 type DatabaseConfig struct {
-	URL string `yaml:"url"`
+	URL string
 }
 
-// Load reads YAML from path, then applies DATABASE_URL / PORT env overrides.
-func Load(path string) (*Config, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil, fmt.Errorf("read config %s: %w", path, err)
+// Load reads optional .env (or ENV_FILE), then builds config from environment variables.
+// Missing .env is fine when vars are already set in the process environment.
+func Load() (*Config, error) {
+	envFile := os.Getenv("ENV_FILE")
+	if envFile == "" {
+		envFile = ".env"
 	}
+	_ = godotenv.Load(envFile)
 
-	var cfg Config
-	if err := yaml.Unmarshal(data, &cfg); err != nil {
-		return nil, fmt.Errorf("parse config: %w", err)
-	}
-
-	if v := os.Getenv("DATABASE_URL"); v != "" {
-		cfg.Database.URL = v
-	}
-	if v := os.Getenv("PORT"); v != "" {
-		cfg.Server.Port = v
+	cfg := &Config{
+		Admin: AdminConfig{
+			MasterPassword: os.Getenv("ADMIN_MASTER_PASSWORD"),
+		},
+		Server: ServerConfig{
+			Port: firstNonEmpty(os.Getenv("PORT"), "8000"),
+			CORS: CORSConfig{
+				AllowOrigins: splitCSV(os.Getenv("CORS_ALLOW_ORIGINS")),
+			},
+		},
+		Database: DatabaseConfig{
+			URL: firstNonEmpty(
+				os.Getenv("DATABASE_URL"),
+				"postgres://postgres:postgres@localhost:5432/weather_station?sslmode=disable",
+			),
+		},
 	}
 
 	if cfg.Admin.MasterPassword == "" {
-		return nil, fmt.Errorf("admin.master_password is required")
+		return nil, fmt.Errorf("ADMIN_MASTER_PASSWORD is required")
 	}
-	if cfg.Server.Port == "" {
-		cfg.Server.Port = "8000"
-	}
-	if cfg.Database.URL == "" {
-		cfg.Database.URL = "postgres://postgres:postgres@localhost:5432/weather_station?sslmode=disable"
+	if len(cfg.Server.CORS.AllowOrigins) == 0 {
+		cfg.Server.CORS.AllowOrigins = []string{"*"}
 	}
 
-	return &cfg, nil
+	return cfg, nil
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+func splitCSV(v string) []string {
+	if v == "" {
+		return nil
+	}
+	parts := strings.Split(v, ",")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		p = strings.TrimSpace(p)
+		if p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
 }

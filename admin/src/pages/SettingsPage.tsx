@@ -8,9 +8,8 @@ import Snackbar from '@mui/material/Snackbar'
 import Stack from '@mui/material/Stack'
 import TextField from '@mui/material/TextField'
 import Typography from '@mui/material/Typography'
-import { use$ } from '@legendapp/state/react'
+import { Link as RouterLink } from 'react-router-dom'
 
-import { clearAuth, auth$ } from '../state/auth'
 import { useFleet } from '../fleet/FleetContext'
 import type { AppSettings } from '../data/settings'
 
@@ -37,50 +36,28 @@ function Section({
 }
 
 export function SettingsPage() {
-  const auth = use$(auth$)
   const { settings, updateSettings } = useFleet()
-  const [apiBaseUrl, setApiBaseUrl] = useState(auth.apiBaseUrl)
-  const [apiKey, setApiKey] = useState(auth.apiKey)
   const [draft, setDraft] = useState<AppSettings>(settings)
   const [saved, setSaved] = useState(false)
-
-  useEffect(() => {
-    setApiBaseUrl(auth.apiBaseUrl)
-    setApiKey(auth.apiKey)
-  }, [auth.apiBaseUrl, auth.apiKey])
 
   useEffect(() => {
     setDraft(settings)
   }, [settings])
 
-  const authDirty =
-    apiBaseUrl.trim().replace(/\/$/, '') !== auth.apiBaseUrl.replace(/\/$/, '') ||
-    apiKey !== auth.apiKey
-  const unitsDirty =
+  const dirty =
     draft.temperatureUnit !== settings.temperatureUnit ||
     draft.pressureUnit !== settings.pressureUnit
-  const dirty = authDirty || unitsDirty
 
   function handleSave() {
-    if (authDirty) {
-      auth$.set({
-        apiBaseUrl: apiBaseUrl.trim().replace(/\/$/, ''),
-        apiKey: apiKey.trim(),
-      })
-    }
-    if (unitsDirty) {
-      updateSettings({
-        ...settings,
-        temperatureUnit: draft.temperatureUnit,
-        pressureUnit: draft.pressureUnit,
-      })
-    }
+    updateSettings({
+      ...settings,
+      temperatureUnit: draft.temperatureUnit,
+      pressureUnit: draft.pressureUnit,
+    })
     setSaved(true)
   }
 
   function handleReset() {
-    setApiBaseUrl(auth.apiBaseUrl)
-    setApiKey(auth.apiKey)
     setDraft(settings)
   }
 
@@ -91,7 +68,7 @@ export function SettingsPage() {
           Settings
         </Typography>
         <Typography variant="body2" color="text.secondary">
-          API connection is stored in this browser (Legend State + localStorage).
+          Display preferences for this browser session. API connection lives under Setup.
         </Typography>
       </Box>
 
@@ -112,36 +89,6 @@ export function SettingsPage() {
           You have unsaved settings changes.
         </Alert>
       )}
-
-      <Section
-        title="API connection"
-        description="Base URL and admin master password used for /api/v1/admin."
-      >
-        <TextField
-          label="API URL"
-          fullWidth
-          size="small"
-          value={apiBaseUrl}
-          onChange={(e) => setApiBaseUrl(e.target.value)}
-        />
-        <TextField
-          label="Admin API key"
-          type="password"
-          fullWidth
-          size="small"
-          value={apiKey}
-          onChange={(e) => setApiKey(e.target.value)}
-        />
-        <Button
-          color="inherit"
-          variant="outlined"
-          onClick={() => {
-            clearAuth()
-          }}
-        >
-          Sign out (clear key)
-        </Button>
-      </Section>
 
       <Section title="Units" description="How readings appear in charts and tables.">
         <TextField
@@ -176,6 +123,15 @@ export function SettingsPage() {
           <MenuItem value="hpa">hPa</MenuItem>
           <MenuItem value="inhg">inHg</MenuItem>
         </TextField>
+      </Section>
+
+      <Section
+        title="API connection"
+        description="URL and admin key are managed on the Setup page."
+      >
+        <Button component={RouterLink} to="/setup" variant="outlined">
+          Open Setup
+        </Button>
       </Section>
 
       <Stack direction="row" spacing={1.5}>

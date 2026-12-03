@@ -10,14 +10,16 @@ import CloseIcon from '@mui/icons-material/Close'
 import MenuIcon from '@mui/icons-material/Menu'
 import SettingsIcon from '@mui/icons-material/Settings'
 import WbCloudyIcon from '@mui/icons-material/WbCloudy'
+import { use$ } from '@legendapp/state/react'
 import { Link as RouterLink, useLocation } from 'react-router-dom'
 
-const navItems = [
+import { auth$, isAuthConfigured } from '../state/auth'
+
+const fleetNav = [
   { label: 'Dashboard', path: '/' },
   { label: 'Devices', path: '/devices' },
   { label: 'Logs', path: '/logs' },
   { label: 'History', path: '/history' },
-  { label: 'Settings', path: '/settings' },
 ] as const
 
 function isActive(pathname: string, path: string): boolean {
@@ -27,9 +29,18 @@ function isActive(pathname: string, path: string): boolean {
 
 export function TopBar() {
   const { pathname } = useLocation()
+  const auth = use$(auth$)
+  const configured = isAuthConfigured(auth)
   const [menuOpen, setMenuOpen] = useState(false)
 
-  const desktopNav = navItems.filter((item) => item.path !== '/settings')
+  const homePath = configured ? '/' : '/setup'
+  const mobileItems = configured
+    ? [
+        ...fleetNav,
+        { label: 'Setup', path: '/setup' },
+        { label: 'Settings', path: '/settings' },
+      ]
+    : [{ label: 'Setup', path: '/setup' }]
 
   return (
     <AppBar
@@ -49,7 +60,7 @@ export function TopBar() {
           <Typography
             variant="h6"
             component={RouterLink}
-            to="/"
+            to={homePath}
             sx={{
               fontWeight: 500,
               fontSize: 16,
@@ -72,50 +83,90 @@ export function TopBar() {
             gap: 1.5,
           }}
         >
-          {desktopNav.map((item) => {
-            const active = isActive(pathname, item.path)
-            return (
+          {configured
+            ? fleetNav.map((item) => {
+                const active = isActive(pathname, item.path)
+                return (
+                  <Button
+                    key={item.path}
+                    component={RouterLink}
+                    to={item.path}
+                    color="inherit"
+                    disableRipple
+                    sx={{
+                      px: 1.5,
+                      minWidth: 'auto',
+                      fontWeight: 500,
+                      color: active ? '#fff' : 'rgba(255,255,255,0.72)',
+                      opacity: 1,
+                      transition: 'none',
+                      '&:hover': { bgcolor: 'transparent', color: '#fff' },
+                    }}
+                  >
+                    {item.label}
+                  </Button>
+                )
+              })
+            : (
+                <Button
+                  component={RouterLink}
+                  to="/setup"
+                  color="inherit"
+                  disableRipple
+                  sx={{
+                    px: 1.5,
+                    minWidth: 'auto',
+                    fontWeight: 500,
+                    color: '#fff',
+                    transition: 'none',
+                    '&:hover': { bgcolor: 'transparent', color: '#fff' },
+                  }}
+                >
+                  Setup
+                </Button>
+              )}
+        </Box>
+
+        <Box sx={{ ml: 'auto', zIndex: 1, display: 'flex', alignItems: 'center', gap: 0.5 }}>
+          {configured && (
+            <>
               <Button
-                key={item.path}
                 component={RouterLink}
-                to={item.path}
+                to="/setup"
                 color="inherit"
                 disableRipple
                 sx={{
+                  display: { xs: 'none', md: 'inline-flex' },
                   px: 1.5,
                   minWidth: 'auto',
                   fontWeight: 500,
-                  color: active ? '#fff' : 'rgba(255,255,255,0.72)',
-                  opacity: 1,
+                  color: pathname === '/setup' ? '#fff' : 'rgba(255,255,255,0.72)',
                   transition: 'none',
                   '&:hover': { bgcolor: 'transparent', color: '#fff' },
                 }}
               >
-                {item.label}
+                Setup
               </Button>
-            )
-          })}
-        </Box>
-
-        <Box sx={{ ml: 'auto', zIndex: 1, display: 'flex', alignItems: 'center' }}>
-          <IconButton
-            component={RouterLink}
-            to="/settings"
-            aria-label="Settings"
-            color="inherit"
-            disableRipple
-            sx={{
-              display: { xs: 'none', md: 'inline-flex' },
-              transition: 'none',
-              bgcolor: pathname === '/settings' ? 'rgba(255,255,255,0.12)' : 'transparent',
-              '&:hover': {
-                bgcolor:
-                  pathname === '/settings' ? 'rgba(255,255,255,0.12)' : 'transparent',
-              },
-            }}
-          >
-            <SettingsIcon />
-          </IconButton>
+              <IconButton
+                component={RouterLink}
+                to="/settings"
+                aria-label="Settings"
+                color="inherit"
+                disableRipple
+                sx={{
+                  display: { xs: 'none', md: 'inline-flex' },
+                  transition: 'none',
+                  bgcolor: pathname === '/settings' ? 'rgba(255,255,255,0.12)' : 'transparent',
+                  '&:hover': {
+                    bgcolor:
+                      pathname === '/settings' ? 'rgba(255,255,255,0.12)' : 'transparent',
+                  },
+                }}
+              >
+                <SettingsIcon />
+              </IconButton>
+            </>
+          )}
           <IconButton
             color="inherit"
             aria-label={menuOpen ? 'Close navigation' : 'Open navigation'}
@@ -141,7 +192,7 @@ export function TopBar() {
             pt: 0.25,
           }}
         >
-          {navItems.map((item) => {
+          {mobileItems.map((item) => {
             const active = isActive(pathname, item.path)
             return (
               <Button

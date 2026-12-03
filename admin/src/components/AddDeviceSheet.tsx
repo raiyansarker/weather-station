@@ -153,9 +153,9 @@ export function AddDeviceSheet({ open, onClose, onAdded }: Props) {
     setError(null)
     try {
       const keys = await generateEd25519KeyPair()
-      const id = form.id.trim()
-      await createDevice.mutateAsync({
-        id,
+      const deviceId = form.id.trim()
+      const created = await createDevice.mutateAsync({
+        device_id: deviceId,
         name: form.name.trim(),
         location: form.location.trim(),
         public_key_spki: keys.publicKeySpkiB64,
@@ -170,7 +170,7 @@ export function AddDeviceSheet({ open, onClose, onAdded }: Props) {
         apiBaseUrl: auth.apiBaseUrl,
         defaultSsid: settings.defaultSsid,
       })
-      setProvisionedId(id)
+      setProvisionedId(created.id)
       setConfigYaml(built.yaml)
       setConfigFilename(built.filename)
       setStep('config')

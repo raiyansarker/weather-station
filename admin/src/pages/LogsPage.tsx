@@ -1,5 +1,7 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useDeferredValue, useEffect, useMemo, useState } from 'react'
+import Alert from '@mui/material/Alert'
 import Box from '@mui/material/Box'
+import CircularProgress from '@mui/material/CircularProgress'
 import FormControl from '@mui/material/FormControl'
 import InputLabel from '@mui/material/InputLabel'
 import MenuItem from '@mui/material/MenuItem'
@@ -16,77 +18,95 @@ import TextField from '@mui/material/TextField'
 import Typography from '@mui/material/Typography'
 import { Link as RouterLink, useSearchParams } from 'react-router-dom'
 
+import { useDevicesQuery, useLogsQuery } from '../api/hooks'
+import type { ApiDeviceLog } from '../api/types'
 import { LogDetailSheet } from '../components/LogDetailSheet'
 import { LogLevelChip } from '../components/LogLevelChip'
 import { formatTime } from '../data/demo'
-import { fleetLogs, type FleetLog, type LogLevel, type LogSource } from '../data/logs'
-import { useFleet } from '../fleet/FleetContext'
+import type { FleetLog, LogLevel, LogSource } from '../data/logs'
 
 const levels: Array<LogLevel | 'all'> = ['all', 'error', 'warn', 'info', 'debug']
-const sources: Array<LogSource | 'all'> = [
-  'all',
-  'ingest',
-  'api',
-  'device',
-  'wifi',
-  'ota',
-  'auth',
-]
+const sources: Array<LogSource | 'all'> = ['all', 'device', 'wifi', 'ota', 'auth', 'ingest', 'api']
 
 const PAGE_SIZE_OPTIONS = [25, 50, 100]
 
-function httpLabel(log: FleetLog): string {
-  if (!log.method && log.statusCode == null) return '—'
-  const left = [log.method, log.path].filter(Boolean).join(' ')
-  return log.statusCode != null ? `${left} · ${log.statusCode}` : left
+function toFleetLog(row: ApiDeviceLog): FleetLog {
+  const fields =
+    row.fields && typeof row.fields === 'object'
+      ? Object.fromEntries(
+          Object.entries(row.fields).map(([k, v]) => {
+            if (
+              v === null ||
+              typeof v === 'string' ||
+              typeof v === 'number' ||
+              typeof v === 'boolean'
+            ) {
+              return [k, v]
+            }
+            return [k, JSON.stringify(v)]
+          }),
+        )
+      : undefined
+
+  return {
+    id: row.id,
+    at: row.recorded_at,
+    level: (['debug', 'info', 'warn', 'error'].includes(row.level)
+      ? row.level
+      : 'info') as LogLevel,
+    source: (['api', 'ingest', 'device', 'wifi', 'ota', 'auth'].includes(row.source)
+      ? row.source
+      : 'device') as LogSource,
+    deviceId: row.device_id,
+    message: row.message,
+    fields,
+  }
 }
 
 export function LogsPage() {
-  const { devices, deviceName } = useFleet()
+  const devicesQuery = useDevicesQuery()
+  const devices = devicesQuery.data ?? []
   const [searchParams] = useSearchParams()
   const initialDevice = searchParams.get('device') ?? 'all'
+
   const [level, setLevel] = useState<LogLevel | 'all'>('all')
   const [source, setSource] = useState<LogSource | 'all'>('all')
-  const [deviceId, setDeviceId] = useState(
-    devices.some((d) => d.id === initialDevice) ? initialDevice : 'all',
-  )
+  const [deviceId, setDeviceId] = useState(initialDevice)
   const [query, setQuery] = useState('')
+  const deferredQuery = useDeferredValue(query.trim())
   const [page, setPage] = useState(0)
   const [rowsPerPage, setRowsPerPage] = useState(25)
   const [selected, setSelected] = useState<FleetLog | null>(null)
 
-  const rows = useMemo(() => {
-    const q = query.trim().toLowerCase()
-    return fleetLogs.filter((log) => {
-      if (level !== 'all' && log.level !== level) return false
-      if (source !== 'all' && log.source !== source) return false
-      if (deviceId !== 'all' && log.deviceId !== deviceId) return false
-      if (!q) return true
-      const hay = [
-        log.message,
-        log.id,
-        log.source,
-        log.level,
-        log.deviceId ?? '',
-        log.deviceId ? deviceName(log.deviceId) : '',
-        log.method ?? '',
-        log.path ?? '',
-        log.requestId ?? '',
-        log.remoteIp ?? '',
-        String(log.statusCode ?? ''),
-        JSON.stringify(log.fields ?? {}),
-      ]
-        .join(' ')
-        .toLowerCase()
-      return hay.includes(q)
-    })
-  }, [level, source, deviceId, query, deviceName])
+  useEffect(() => {
+    if (initialDevice !== 'all' && devices.some((d) => d.id === initialDevice)) {
+      setDeviceId(initialDevice)
+    }
+  }, [initialDevice, devices])
 
   useEffect(() => {
     setPage(0)
-  }, [level, source, deviceId, query, rowsPerPage])
+  }, [level, source, deviceId, deferredQuery, rowsPerPage])
 
-  const pageRows = rows.slice(page * rowsPerPage, page * rowsPerPage + rowsPerPage)
+  const logsQuery = useLogsQuery({
+    device_id: deviceId === 'all' ? undefined : deviceId,
+    level: level === 'all' ? undefined : level,
+    source: source === 'all' ? undefined : source,
+    q: deferredQuery || undefined,
+    limit: rowsPerPage,
+    offset: page * rowsPerPage,
+  })
+
+  const deviceName = useMemo(() => {
+    const map = new Map(devices.map((d) => [d.id, d.name] as const))
+    return (id: string) => map.get(id) ?? id
+  }, [devices])
+
+  const pageRows = useMemo(
+    () => (logsQuery.data?.items ?? []).map(toFleetLog),
+    [logsQuery.data?.items],
+  )
+  const total = logsQuery.data?.total ?? 0
 
   return (
     <Stack spacing={2.5}>
@@ -95,15 +115,21 @@ export function LogsPage() {
           Logs
         </Typography>
         <Typography variant="body2" color="text.secondary">
-          API ingest, device, Wi‑Fi, and OTA events from the fleet — click a row for full detail.
+          Device log stream from the API — refreshes every 10s. Click a row for detail.
         </Typography>
       </Box>
+
+      {logsQuery.isError && (
+        <Alert severity="error">
+          {logsQuery.error instanceof Error ? logsQuery.error.message : 'Failed to load logs'}
+        </Alert>
+      )}
 
       <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1.5}>
         <TextField
           size="small"
           label="Search"
-          placeholder="message, path, request id, IP…"
+          placeholder="message…"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           sx={{ minWidth: 220, flex: 1 }}
@@ -151,102 +177,93 @@ export function LogsPage() {
 
       <Paper variant="outlined" sx={{ overflow: 'hidden' }}>
         <Box sx={{ overflow: 'auto' }}>
-          <Table size="small">
-            <TableHead>
-              <TableRow>
-                <TableCell>Time</TableCell>
-                <TableCell>Level</TableCell>
-                <TableCell>Source</TableCell>
-                <TableCell>Device</TableCell>
-                <TableCell>Event</TableCell>
-                <TableCell>HTTP</TableCell>
-                <TableCell align="right">Latency</TableCell>
-              </TableRow>
-            </TableHead>
-            <TableBody>
-              {pageRows.map((log) => (
-                <TableRow
-                  key={log.id}
-                  hover
-                  onClick={() => setSelected(log)}
-                  sx={{ cursor: 'pointer' }}
-                >
-                  <TableCell sx={{ whiteSpace: 'nowrap' }}>{formatTime(log.at)}</TableCell>
-                  <TableCell>
-                    <LogLevelChip level={log.level} />
-                  </TableCell>
-                  <TableCell>
-                    <Typography
-                      variant="body2"
-                      sx={{
-                        fontFamily: 'monospace',
-                        fontSize: 12,
-                        textTransform: 'uppercase',
-                        color: 'text.secondary',
-                      }}
-                    >
-                      {log.source}
-                    </Typography>
-                  </TableCell>
-                  <TableCell onClick={(e) => e.stopPropagation()}>
-                    {log.deviceId ? (
+          {logsQuery.isLoading ? (
+            <Box sx={{ display: 'flex', justifyContent: 'center', py: 6 }}>
+              <CircularProgress size={28} />
+            </Box>
+          ) : (
+            <Table size="small">
+              <TableHead>
+                <TableRow>
+                  <TableCell>Time</TableCell>
+                  <TableCell>Level</TableCell>
+                  <TableCell>Source</TableCell>
+                  <TableCell>Device</TableCell>
+                  <TableCell>Event</TableCell>
+                </TableRow>
+              </TableHead>
+              <TableBody>
+                {pageRows.map((log) => (
+                  <TableRow
+                    key={log.id}
+                    hover
+                    onClick={() => setSelected(log)}
+                    sx={{ cursor: 'pointer' }}
+                  >
+                    <TableCell sx={{ whiteSpace: 'nowrap' }}>{formatTime(log.at)}</TableCell>
+                    <TableCell>
+                      <LogLevelChip level={log.level} />
+                    </TableCell>
+                    <TableCell>
                       <Typography
-                        component={RouterLink}
-                        to={`/devices/${log.deviceId}`}
                         variant="body2"
                         sx={{
-                          color: 'text.primary',
-                          textDecoration: 'underline',
-                          textUnderlineOffset: 2,
+                          fontFamily: 'monospace',
+                          fontSize: 12,
+                          textTransform: 'uppercase',
+                          color: 'text.secondary',
                         }}
                       >
-                        {deviceName(log.deviceId)}
+                        {log.source}
                       </Typography>
-                    ) : (
-                      <Typography variant="body2" color="text.secondary">
-                        —
+                    </TableCell>
+                    <TableCell onClick={(e) => e.stopPropagation()}>
+                      {log.deviceId ? (
+                        <Typography
+                          component={RouterLink}
+                          to={`/devices/${log.deviceId}`}
+                          variant="body2"
+                          sx={{
+                            color: 'text.primary',
+                            textDecoration: 'underline',
+                            textUnderlineOffset: 2,
+                          }}
+                        >
+                          {deviceName(log.deviceId)}
+                        </Typography>
+                      ) : (
+                        <Typography variant="body2" color="text.secondary">
+                          —
+                        </Typography>
+                      )}
+                    </TableCell>
+                    <TableCell sx={{ maxWidth: 420 }}>
+                      <Typography variant="body2" noWrap title={log.message}>
+                        {log.message}
                       </Typography>
-                    )}
-                  </TableCell>
-                  <TableCell sx={{ maxWidth: 320 }}>
-                    <Typography variant="body2" noWrap title={log.message}>
-                      {log.message}
-                    </Typography>
-                  </TableCell>
-                  <TableCell sx={{ maxWidth: 260 }}>
-                    <Typography
-                      variant="body2"
-                      noWrap
-                      title={httpLabel(log)}
-                      sx={{ fontFamily: 'ui-monospace, monospace', fontSize: 12 }}
-                    >
-                      {httpLabel(log)}
-                    </Typography>
-                  </TableCell>
-                  <TableCell align="right" sx={{ whiteSpace: 'nowrap' }}>
-                    {log.durationMs != null ? `${log.durationMs} ms` : '—'}
-                  </TableCell>
-                </TableRow>
-              ))}
-              {pageRows.length === 0 && (
-                <TableRow>
-                  <TableCell colSpan={7}>
-                    <Typography
-                      variant="body2"
-                      color="text.secondary"
-                      sx={{ py: 4, textAlign: 'center' }}
-                    >
-                      No logs match these filters.
-                    </Typography>
-                  </TableCell>
-                </TableRow>
-              )}
-            </TableBody>
-          </Table>
+                    </TableCell>
+                  </TableRow>
+                ))}
+                {pageRows.length === 0 && (
+                  <TableRow>
+                    <TableCell colSpan={5}>
+                      <Typography
+                        variant="body2"
+                        color="text.secondary"
+                        sx={{ py: 4, textAlign: 'center' }}
+                      >
+                        No logs match these filters.
+                      </Typography>
+                    </TableCell>
+                  </TableRow>
+                )}
+              </TableBody>
+            </Table>
+          )}
         </Box>
         <TablePagination
           component="div"
-          count={rows.length}
+          count={total}
           page={page}
           onPageChange={(_e, next) => setPage(next)}
           rowsPerPage={rowsPerPage}

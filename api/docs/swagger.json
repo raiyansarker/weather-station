@@ -11,7 +11,7 @@
       "AdminApiKey": {
         "type": "http",
         "scheme": "bearer",
-        "description": "Value of admin.master_password from config.yaml (also accepts X-Api-Key)."
+        "description": "Value of ADMIN_MASTER_PASSWORD from the server .env (also accepts X-Api-Key)."
       }
     },
     "schemas": {
@@ -25,7 +25,8 @@
       "Device": {
         "type": "object",
         "properties": {
-          "id": { "type": "string" },
+          "id": { "type": "string", "description": "ULID primary key" },
+          "device_id": { "type": "string", "description": "Stable device identifier used for WebSocket auth" },
           "name": { "type": "string" },
           "public_key_spki": { "type": "string" },
           "location": { "type": "string" },
@@ -37,9 +38,9 @@
       },
       "CreateDeviceRequest": {
         "type": "object",
-        "required": ["id", "name", "public_key_spki"],
+        "required": ["device_id", "name", "public_key_spki"],
         "properties": {
-          "id": { "type": "string" },
+          "device_id": { "type": "string" },
           "name": { "type": "string" },
           "location": { "type": "string" },
           "public_key_spki": { "type": "string" }

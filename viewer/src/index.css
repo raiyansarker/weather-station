@@ -1,0 +1,57 @@
+@import 'tailwindcss';
+
+@theme {
+  --font-serif: 'Instrument Serif', Georgia, serif;
+  --font-sans: 'DM Sans', ui-sans-serif, system-ui, sans-serif;
+
+  --color-ink: #1c2e28;
+  --color-soft: #4d5f57;
+  --color-leaf: #2f6b4f;
+  --color-warm: #d4893a;
+  --color-wash: #e7eef0;
+  --color-line: rgb(28 46 40 / 0.12);
+
+  --animate-in: rise 0.8s cubic-bezier(0.22, 1, 0.36, 1) both;
+  --animate-sky: sky-drift 20s ease-in-out infinite alternate;
+}
+
+@keyframes rise {
+  from {
+    opacity: 0;
+    transform: translateY(14px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes sky-drift {
+  from {
+    transform: scale(1) translate(0, 0);
+  }
+  to {
+    transform: scale(1.06) translate(1.5%, -1%);
+  }
+}
+
+@layer base {
+  html {
+    @apply antialiased;
+  }
+
+  body {
+    @apply m-0 min-h-dvh bg-wash font-sans text-ink;
+  }
+
+  :focus-visible {
+    @apply outline-2 outline-offset-3 outline-leaf;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-in,
+  .animate-sky {
+    animation: none !important;
+  }
+}

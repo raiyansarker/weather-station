@@ -1,5 +1,6 @@
 export type ApiDevice = {
   id: string
+  device_id: string
   name: string
   public_key_spki: string
   location: string
@@ -7,6 +8,15 @@ export type ApiDevice = {
   online: boolean
   created_at: string
   last_seen_at?: string | null
+  /** Live snapshot fields — upserted on the devices row, not historical. */
+  wifi_rssi_dbm?: number | null
+  rtt_ms?: number | null
+  free_heap_kb?: number | null
+  uptime_sec?: number | null
+  firmware?: string | null
+  ip?: string | null
+  ssid?: string | null
+  status_at?: string | null
 }
 
 export type ApiWeatherReading = {
@@ -19,8 +29,16 @@ export type ApiWeatherReading = {
   light_level: number
 }
 
-export type CreateDeviceBody = {
+export type ApiWifiReading = {
   id: string
+  device_id: string
+  recorded_at: string
+  rssi_dbm: number
+  ssid: string
+}
+
+export type CreateDeviceBody = {
+  device_id: string
   name: string
   location?: string
   public_key_spki: string
@@ -34,4 +52,30 @@ export type SendCommandBody = {
 export type ApiErrorBody = {
   error?: string
   code?: number
+}
+
+export type ApiLogLevel = 'debug' | 'info' | 'warn' | 'error'
+
+export type ApiDeviceLog = {
+  id: string
+  device_id: string
+  recorded_at: string
+  level: ApiLogLevel | string
+  source: string
+  message: string
+  fields: Record<string, unknown> | null
+}
+
+export type ListLogsParams = {
+  device_id?: string
+  level?: string
+  source?: string
+  q?: string
+  limit?: number
+  offset?: number
+}
+
+export type ApiDeviceLogList = {
+  items: ApiDeviceLog[]
+  total: number
 }
