@@ -43,7 +43,7 @@ There is no WebSocket or SSE feed in the panel; everything is polling against th
 
 ## Dashboard
 
-Data: `GET /devices` (5 s), `GET /alerts?limit=50` (10 s), `GET /beacons?limit=30` (5 s), `GET /pings?from=<now-30m>&limit=500` (5 s), `GET /weather/history` for up to 3 devices over 12 hours (60 s).
+Data: `GET /devices` (5 s), `GET /alerts?acknowledged=false&limit=5` (10 s), `GET /beacons?limit=30` (5 s), `GET /pings?from=<now-30m>&limit=500` (5 s), `GET /weather/history` for up to 3 devices over 12 hours (60 s).
 
 | Element | Content |
 | --- | --- |
@@ -53,7 +53,7 @@ Data: `GET /devices` (5 s), `GET /alerts?limit=50` (10 s), `GET /beacons?limit=3
 | Beacon issues | `offline + weak`, where weak is a beacon RSSI at or below the threshold |
 | Temperature chart | 12 hour series for the first 3 devices in the list |
 | Ping latency chart | 30 minute series for every device, one `[timestamp, ms]` point per sample; the window slides every 60 s |
-| Open alerts list | Unacknowledged alerts with an `Ack` action |
+| Open alerts list | The 5 newest unacknowledged alerts with an `Ack` action; a footer counts the rest (`<n> more open alerts not shown`), and `View logs` opens `/logs` |
 | Recent beacons | Six newest of the 30 fetched beacons, with online/weak/offline status |
 
 Alert acknowledgement calls `POST /alerts/:id/ack` and invalidates the `['alerts']` query on success. The list refreshes on the next 10 s poll.

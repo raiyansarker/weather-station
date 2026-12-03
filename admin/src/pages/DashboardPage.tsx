@@ -42,6 +42,10 @@ import type { BeaconStatus, PingSample } from '../data/demo'
 import { useFleet } from '../fleet/FleetContext'
 
 const CHART_DEVICE_COUNT = 3
+// The dashboard is a pulse view: cap the alert list so a noisy fleet cannot
+// push the charts and beacons off screen. The count card still shows the
+// full open total.
+const DASHBOARD_ALERT_LIMIT = 5
 const CHART_RANGE_MS = 12 * 60 * 60 * 1000
 const PING_RANGE_MS = 30 * 60 * 1000
 // The 30 minute ping window has to move with the clock: a dashboard left
@@ -102,7 +106,7 @@ function ChartEmpty({ height, label }: { height: number; label: string }) {
 export function DashboardPage() {
   const { settings } = useFleet()
   const devicesQuery = useDevicesQuery()
-  const alertsQuery = useAlertsQuery(undefined, 50)
+  const alertsQuery = useAlertsQuery(false, DASHBOARD_ALERT_LIMIT)
   const beaconsQuery = useBeaconsQuery(30)
   const ackMutation = useAckAlertMutation()
 
@@ -166,6 +170,9 @@ export function DashboardPage() {
   const pingDeviceIds = devices.map((d) => d.id)
 
   const openAlerts = alerts.filter((a) => !a.acknowledged)
+  // Newest first (the API orders by created_at DESC).
+  const visibleAlerts = openAlerts.slice(0, DASHBOARD_ALERT_LIMIT)
+  const hiddenAlertCount = Math.max(openCount - visibleAlerts.length, 0)
 
   const recentBeacons = useMemo(
     () =>
@@ -300,8 +307,21 @@ export function DashboardPage() {
       <Grid container spacing={2}>
         <Grid size={{ xs: 12, md: 5 }}>
           <Paper variant="outlined" sx={{ overflow: 'hidden', height: '100%' }}>
-            <Box sx={{ px: 2, py: 1.5, borderBottom: 1, borderColor: 'divider' }}>
+            <Box
+              sx={{
+                px: 2,
+                py: 1.5,
+                borderBottom: 1,
+                borderColor: 'divider',
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+              }}
+            >
               <Typography variant="subtitle1">Open alerts</Typography>
+              <Button component={RouterLink} to="/logs" size="small">
+                View logs
+              </Button>
             </Box>
             <Stack divider={<Box sx={{ borderBottom: 1, borderColor: 'divider' }} />}>
               {openAlerts.length === 0 && !alertsQuery.isLoading && (
@@ -311,7 +331,7 @@ export function DashboardPage() {
                   </Typography>
                 </Box>
               )}
-              {openAlerts.map((a) => (
+              {visibleAlerts.map((a) => (
                 <Box key={a.id} sx={{ px: 2, py: 1.5 }}>
                   <Stack
                     direction="row"
@@ -357,6 +377,14 @@ export function DashboardPage() {
                   </Typography>
                 </Box>
               ))}
+              {hiddenAlertCount > 0 && (
+                <Box sx={{ px: 2, py: 1.25 }}>
+                  <Typography variant="caption" color="text.secondary">
+                    {hiddenAlertCount} more open {hiddenAlertCount === 1 ? 'alert' : 'alerts'} not
+                    shown
+                  </Typography>
+                </Box>
+              )}
             </Stack>
           </Paper>
         </Grid>
