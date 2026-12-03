@@ -50,7 +50,7 @@ Startup sequence:
 | `config.Load` | Reads env/`.env`; exits if the master password is empty |
 | `database.ConnectDB` | Opens the pgx pool in simple-protocol mode, runs legacy `DO` blocks, executes `schema.sql`, tries the Timescale hypertable, resets the pool |
 | Route registration | `/health`, `/swagger.json`, `/docs`, `/ws/devices`, `/api/v1/admin/*` |
-| Goroutines | RTT probe (15 s), offline sweep (60 s), retention (immediately, then 24 h) |
+| Goroutines | RTT probe plus stale-session reaper (15 s), offline sweep (60 s), retention (immediately, then 24 h) |
 | `app.Listen` | Blocks; `log.Fatal` on listen error |
 
 There is no graceful shutdown handler: the process runs until it is killed, and the deferred pool close only runs if `Listen` returns.
@@ -59,7 +59,7 @@ A prebuilt `api/api-server` binary (Mach-O arm64) is present in the working tree
 
 ### Single-instance assumption
 
-Connected device sessions and the last RTT values live in process memory (`api/hub`). `online` flags, command delivery and the RTT probe all read that in-memory map. Nothing shares hub state between processes, so running several API instances makes a device visible as online on only the instance that holds its socket, and `POST /commands` returns `503 Device offline` on any other instance.
+Connected device sessions and the last RTT values live in process memory (`api/hub`). `online` flags, command delivery and the RTT probe all read that in-memory map. Nothing shares hub state between processes, so running several API instances makes a device visible as online on only the instance that holds its socket, and `POST /commands` returns `503 Device offline` on any other instance. A session also counts as offline once it has sent no frame for 45 seconds, whatever the socket state.
 
 ## Database
 
@@ -148,3 +148,13 @@ Builds regenerate `src/config_generated.h` from `data/config.yaml`; a missing ke
 | Database | `fleet_alerts` rows | Reconnects, weak RSSI, offline devices |
 
 The API has no metrics endpoint and no structured log format; Fiber's logger middleware prints one line per request and everything else uses `log.Printf`.
+
+## Troubleshooting
+
+| Symptom | Cause and check |
+| --- | --- |
+| A device is powered but shows Offline | The session only stays live while frames arrive: the server probes every 15 s and drops a session silent for 45 s. Check that the firmware answers `ping` with `pong` ([websocket-protocol.md](websocket-protocol.md#ping-and-pong)); a build that ignores pings is reaped after three probe rounds |
+| A device shows Online right after losing power | Expected for up to 45 s. A powered-off board sends no FIN, so TCP keeps the socket open and only the missing `pong`s give it away |
+| `Device offline` alert arrives after the chip already flipped | By design: the status flips at 45 s, the 60 s sweep raises the alert once `last_seen_at` is older than 3 minutes |
+| Latency shows `timeout` or `—` while the device is online | No valid sample yet. Round trips over 10 s are discarded, so a device that was unreachable and only answers buffered probes produces no ping row until it answers a fresh one |
+| Commands return `503 Device offline` | The hub has no live session for that ULID — wrong instance, or the device is silent past 45 s ([api.md](api.md#device-object)) |

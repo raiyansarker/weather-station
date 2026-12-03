@@ -77,7 +77,7 @@ The WebSocket endpoint `GET /ws/devices` is documented in [websocket-protocol.md
 }
 ```
 
-`online` is computed from the in-memory hub (`hub.IsOnline`), not from the database. All snapshot fields from `wifi_rssi_dbm` to `status_at` are omitted when null. `status` is the registry status (`active` by default) and is independent of `online`.
+`online` is computed from the in-memory hub (`hub.IsOnline`), not from the database. It is true only while the device has a registered session **and** has sent a frame within `hub.StaleAfter` (45 s). A device that loses power keeps its TCP socket open for minutes without sending a FIN, so silence — not socket closure — is what marks it offline; `ReapStale` then closes the socket on the next 15 s tick, and `POST /devices/:id/commands` returns `503` for it. `rtt_ms` keeps its last measured value, so a client should show it only while `online` is true. All snapshot fields from `wifi_rssi_dbm` to `status_at` are omitted when null. `status` is the registry status (`active` by default) and is independent of `online`.
 
 ## Devices
 
@@ -267,7 +267,7 @@ Alert sources in code:
 | --- | --- | --- |
 | `info` | `Device back online` | WebSocket auth success |
 | `warning` | `Weak Wi-Fi signal` | Status frame whose RSSI crosses below `-75` dBm |
-| `critical` | `Device offline` | 60 s sweep for devices with no session and `last_seen_at` older than 3 minutes |
+| `critical` | `Device offline` | 60 s sweep for devices with no live session and `last_seen_at` older than 3 minutes |
 
 ### POST /api/v1/admin/alerts/:id/ack
 
@@ -325,4 +325,4 @@ Returns server-measured RTT samples ordered `recorded_at ASC`:
 ]
 ```
 
-Rows are created only from `pong` frames that carry a non-zero `ts`. Both device implementations send pongs only in reply to the server's 15 second probe, so in practice there is at most one sample per device per 15 seconds. Because the query sorts ascending and then limits, a `limit` smaller than the number of samples in the window returns the earliest rows, not the latest.
+Rows are created from `pong` frames whose round trip the server can time: the probe `id` is matched against the hub's pending probes, and an echoed `ts` only serves as a fallback. A pong with neither is ignored, and a round trip over `hub.MaxProbeRTT` (10 s) is dropped as a buffered frame rather than stored — see [websocket-protocol.md](websocket-protocol.md#ping-and-pong). Both device implementations send pongs only in reply to the server's 15 second probe, so in practice there is at most one sample per device per 15 seconds. Because the query sorts ascending and then limits, a `limit` smaller than the number of samples in the window returns the earliest rows, not the latest.

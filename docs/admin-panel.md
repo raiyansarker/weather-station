@@ -62,6 +62,8 @@ Alert acknowledgement calls `POST /alerts/:id/ack` and invalidates the `['alerts
 
 Data: `GET /devices` (5 s). Client-side search across name, `device_id`, ULID, location, firmware and IP, plus an online/offline filter. The table shows name, identity, location, status, latency, Wi-Fi RSSI, firmware and last seen, with a row action menu.
 
+Status is the API's `online` flag, so a device flips to Offline once it has been silent for 45 s ([api.md](api.md#device-object)); the latency cell then reads `timeout` instead of the last stored `rtt_ms`, and `Ping now` / `Reboot` are disabled. The latency turns red at `settings.highPingMs` (100 ms) while the device is online.
+
 Row actions:
 
 | Action | Effect |
