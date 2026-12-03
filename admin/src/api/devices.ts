@@ -67,13 +67,17 @@ export type CommandAck = {
   ok: boolean
   error: string
   payload: Record<string, unknown> | null
+  /** Round trip measured by the API when it wrote the command. */
+  rttMs: number | null
 }
+
+export const COMMAND_ACK_TIMEOUT_MS = 10_000
 
 export async function awaitCommandAck(
   deviceId: string,
   commandId: string,
-  timeoutMs = 10_000,
-  intervalMs = 700,
+  timeoutMs = COMMAND_ACK_TIMEOUT_MS,
+  intervalMs = 200,
 ): Promise<CommandAck | null> {
   const deadline = Date.now() + timeoutMs
   while (Date.now() < deadline) {
@@ -88,14 +92,30 @@ export async function awaitCommandAck(
       (item) => (item.fields?.command_id as string | undefined) === commandId,
     )
     if (hit) {
+      const fields = hit.fields ?? {}
       return {
-        ok: hit.fields?.ok === true,
-        error: typeof hit.fields?.error === 'string' ? hit.fields.error : '',
-        payload: (hit.fields?.payload as Record<string, unknown> | null) ?? null,
+        ok: fields.ok === true,
+        error: typeof fields.error === 'string' ? fields.error : '',
+        payload: (fields.payload as Record<string, unknown> | null) ?? null,
+        rttMs: typeof fields.command_rtt_ms === 'number' ? fields.command_rtt_ms : null,
       }
     }
   }
   return null
+}
+
+/** One line for the command toast: what ran, how many ms it took, where. */
+export function formatCommandResult(
+  name: string,
+  deviceLabel: string,
+  ack: CommandAck | null,
+): string {
+  const command = name.toUpperCase()
+  const target = deviceLabel ? ` · ${deviceLabel}` : ''
+  if (!ack) return `${command} no ack after ${COMMAND_ACK_TIMEOUT_MS / 1000} s${target}`
+  if (!ack.ok) return `${command} failed · ${ack.error || 'device error'}${target}`
+  if (ack.rttMs == null) return `${command} acked${target}`
+  return `${command} ${ack.rttMs} ms${target}`
 }
 
 export function listLogs(params: ListLogsParams = {}) {

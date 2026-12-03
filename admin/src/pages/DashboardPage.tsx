@@ -1,4 +1,4 @@
-import { useMemo } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import type { ReactNode } from 'react'
 import Box from '@mui/material/Box'
 import Button from '@mui/material/Button'
@@ -44,6 +44,9 @@ import { useFleet } from '../fleet/FleetContext'
 const CHART_DEVICE_COUNT = 3
 const CHART_RANGE_MS = 12 * 60 * 60 * 1000
 const PING_RANGE_MS = 30 * 60 * 1000
+// The 30 minute ping window has to move with the clock: a dashboard left
+// open would otherwise keep querying the window it mounted with.
+const PING_WINDOW_REFRESH_MS = 60 * 1000
 
 function StatCard({
   title,
@@ -86,6 +89,16 @@ function ChartLoading({ height }: { height: number }) {
   )
 }
 
+function ChartEmpty({ height, label }: { height: number; label: string }) {
+  return (
+    <Stack alignItems="center" justifyContent="center" sx={{ height, px: 2 }}>
+      <Typography variant="body2" color="text.secondary" textAlign="center">
+        {label}
+      </Typography>
+    </Stack>
+  )
+}
+
 export function DashboardPage() {
   const { settings } = useFleet()
   const devicesQuery = useDevicesQuery()
@@ -98,9 +111,14 @@ export function DashboardPage() {
   const openCount = alertsQuery.data?.open_count ?? 0
   const beacons = beaconsQuery.data ?? []
 
+  const [pingWindowEnd, setPingWindowEnd] = useState(() => Date.now())
+  useEffect(() => {
+    const id = window.setInterval(() => setPingWindowEnd(Date.now()), PING_WINDOW_REFRESH_MS)
+    return () => window.clearInterval(id)
+  }, [])
   const pingFrom = useMemo(
-    () => new Date(Date.now() - PING_RANGE_MS).toISOString(),
-    [],
+    () => new Date(pingWindowEnd - PING_RANGE_MS).toISOString(),
+    [pingWindowEnd],
   )
   const pingsQuery = usePingsQuery(pingFrom)
   const pingSamples: PingSample[] = useMemo(
@@ -165,9 +183,25 @@ export function DashboardPage() {
   const onlineCount = devices.filter((d) => d.online).length
   const offlineCount = devices.length - onlineCount
   const pingValues = pingSamples.map((p) => p.latencyMs)
-  const avgPing = pingValues.length
+  const sampledPing = pingValues.length
     ? Math.round(pingValues.reduce((a, b) => a + b, 0) / pingValues.length)
     : null
+  // Fall back to the live snapshot so latency shows up even before the
+  // first ping sample lands (or if the history query is still warming up).
+  const liveRtt = devices
+    .map((d) => d.rtt_ms)
+    .filter((v): v is number => typeof v === 'number')
+  const avgPing =
+    sampledPing ??
+    (liveRtt.length
+      ? Math.round(liveRtt.reduce((a, b) => a + b, 0) / liveRtt.length)
+      : null)
+  const avgPingHint =
+    sampledPing != null
+      ? 'Last 30 minutes, app-level RTT'
+      : liveRtt.length
+        ? 'Latest probe per device, app-level RTT'
+        : 'No measurements yet' 
   const weakBeacons = beacons.filter(
     (b) => b.wifi_rssi_dbm != null && b.wifi_rssi_dbm < settings.weakRssiThreshold,
   ).length
@@ -196,7 +230,7 @@ export function DashboardPage() {
           <StatCard
             title="Avg ping"
             value={avgPing == null ? '—' : `${avgPing} ms`}
-            subtitle="Last 30 minutes, app-level RTT"
+            subtitle={avgPingHint}
             icon={<NetworkCheckIcon />}
           />
         </Grid>
@@ -246,6 +280,11 @@ export function DashboardPage() {
           <ChartPanel title="Ping latency" subtitle="Last 30 minutes">
             {pingsQuery.isLoading ? (
               <ChartLoading height={260} />
+            ) : pingSamples.length === 0 ? (
+              <ChartEmpty
+                height={260}
+                label="No ping samples yet. Probes run every 15 s once a device is online."
+              />
             ) : (
               <PingLatencyChart
                 pings={pingSamples}

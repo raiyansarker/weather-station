@@ -41,7 +41,7 @@ import {
   useDevicesQuery,
   useSendCommandMutation,
 } from '../api/hooks'
-import { awaitCommandAck } from '../api/devices'
+import { awaitCommandAck, formatCommandResult } from '../api/devices'
 import type { ApiDevice } from '../api/types'
 import { AddDeviceSheet } from '../components/AddDeviceSheet'
 import { DeviceLogsPanel } from '../components/DeviceLogsPanel'
@@ -109,21 +109,10 @@ export function DevicesPage() {
     closeMenu()
     try {
       const sent = await commandMutation.mutateAsync({ deviceId: target.id, body: { name } })
-      setToast(`${name} sent · waiting for ack · ${target.name}`)
       if (name === 'reboot') setRebootLogsDevice(target)
+      // One toast, once the ack is in: the round trip is the useful number.
       const ack = await awaitCommandAck(target.id, sent.command_id)
-      if (!ack) {
-        setToast(`${name} · no ack after 10 s · ${target.name}`)
-      } else if (!ack.ok) {
-        setToast(`${name} failed · ${ack.error || 'device error'} · ${target.name}`)
-      } else {
-        const rtt = ack.payload?.rtt_ms
-        setToast(
-          typeof rtt === 'number'
-            ? `${name} acked · rtt ${rtt} ms · ${target.name}`
-            : `${name} acked · ${target.name}`,
-        )
-      }
+      setToast(formatCommandResult(name, target.name, ack))
     } catch (err) {
       setToast(err instanceof Error ? err.message : `Failed to send ${name}`)
     }

@@ -25,7 +25,7 @@ import {
   useWeatherHistoryQuery,
   useWifiHistoryQuery,
 } from '../api/hooks'
-import { awaitCommandAck } from '../api/devices'
+import { awaitCommandAck, formatCommandResult } from '../api/devices'
 import type { ApiWeatherReading } from '../api/types'
 import { ChartPanel } from '../charts/ChartPanel'
 import { RssiChart } from '../charts/RssiChart'
@@ -151,17 +151,10 @@ export function DeviceDetailPage() {
   async function runCommand(name: 'ping' | 'reboot') {
     try {
       const sent = await commandMutation.mutateAsync({ deviceId: device.id, body: { name } })
-      setToast(`${name} sent · waiting for ack`)
       if (name === 'reboot') setRebootLogsOpen(true)
+      // One toast, once the ack is in: the round trip is the useful number.
       const ack = await awaitCommandAck(device.id, sent.command_id)
-      if (!ack) {
-        setToast(`${name} · no ack after 10 s`)
-      } else if (!ack.ok) {
-        setToast(`${name} failed · ${ack.error || 'device error'}`)
-      } else {
-        const rtt = ack.payload?.rtt_ms
-        setToast(typeof rtt === 'number' ? `${name} acked · rtt ${rtt} ms` : `${name} acked`)
-      }
+      setToast(formatCommandResult(name, device.name, ack))
     } catch (err) {
       setToast(err instanceof Error ? err.message : `Failed to send ${name}`)
     }
