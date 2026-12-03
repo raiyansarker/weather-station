@@ -268,11 +268,15 @@ func (h *Handler) Handle(c *websocket.Conn) {
 				if !frame.OK {
 					msg = "Command " + frame.ID + " failed: " + frame.Error
 				}
-				fleetlog.Entry(context.Background(), h.Queries, level, "device", msg, &deviceID, map[string]any{
+				fields := map[string]any{
 					"command_id": frame.ID,
 					"ok":         frame.OK,
 					"error":      frame.Error,
-				})
+				}
+				if len(frame.Payload) > 0 {
+					fields["payload"] = json.RawMessage(frame.Payload)
+				}
+				fleetlog.Entry(context.Background(), h.Queries, level, "device", msg, &deviceID, fields)
 			} else {
 				log.Printf("ws: command_result from %s: %s", deviceID, string(raw))
 			}
