@@ -1,0 +1,21 @@
+device:
+  id: hall-1
+  name: "Hall 1"
+  location: "Diu Hall Roof"
+
+wifi:
+  ssid: YOUR_WIFI_NAME
+  password: YOUR_WIFI_PASSWORD
+
+api:
+  websocket_url: ws://192.168.1.10:8000/ws/devices
+  auth:
+    private_key_pkcs8: MC4CAQAwBQYDK2VwBCIEI...paste-the-base64-pkcs8-here
+
+telemetry:
+  sensors:
+    enabled: true
+    interval_sec: 60
+  internal:
+    enabled: true
+    interval_sec: 60
