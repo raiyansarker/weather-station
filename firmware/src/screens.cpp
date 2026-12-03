@@ -32,16 +32,24 @@ void buildSensors(UiPage &page) {
 void buildNetwork(UiPage &page) {
     page.title = "NETWORK";
     page.layout = UI_LAYOUT_NETWORK;
-    page.signalBars = uiRssiToBars(uplinkRssi());
+    long rssi = uplinkRssi();
+    page.signalBars = uiRssiToBars(rssi);
+
     setRow(page.rows[0], false, "%s", CONFIG_WIFI_SSID);
+    setRow(page.rows[1], true, "%ld dBm", rssi);
+    setRow(page.rows[2], false, "IP %s", uplinkLocalIp().toString().c_str());
+
+    // Bottom row: the round trip, or why there is none.
     long ping = uplinkPingMs();
-    if (!uplinkCloudAuthed())
-        setRow(page.rows[1], true, "PING disconnected");
+    if (!uplinkCloudConnected())
+        setRow(page.rows[3], false, "PING disconnected");
+    else if (!uplinkCloudAuthed())
+        setRow(page.rows[3], false, "PING unauthenticated");
     else if (ping >= 0)
-        setRow(page.rows[1], true, "PING %ld ms", ping);
+        setRow(page.rows[3], false, "PING %ld ms", ping);
     else
-        setRow(page.rows[1], true, "PING waiting");
-    page.rowCount = 2;
+        setRow(page.rows[3], false, "PING measuring");
+    page.rowCount = 4;
 }
 
 void buildDevice(UiPage &page) {

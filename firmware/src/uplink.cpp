@@ -61,8 +61,14 @@ uint8_t publicKey[32];
 uint8_t privateKey[64];
 
 bool wifiUp = false;
+bool socketUp = false;
 bool authenticated = false;
-volatile long lastPingMs = -1;
+long lastPingMs = -1;
+unsigned long lastPingAtMs = 0;
+
+// A probe runs every 15 s; anything older than this is no longer a
+// measurement of the current link.
+const unsigned long PING_STALE_MS = 60000;
 
 unsigned long lastTelemetryMs = 0;
 unsigned long lastStatusMs = 0;
@@ -141,7 +147,8 @@ void handleCommand(const char *id, const char *name, JsonObject payload) {
 
     if (strcmp(name, "ping") == 0) {
         resultPayload["pong"] = true;
-        if (lastPingMs > 0) resultPayload["rtt_ms"] = (long)lastPingMs;
+        long rtt = uplinkPingMs();  // -1 once the sample is stale
+        if (rtt > 0) resultPayload["rtt_ms"] = rtt;
         sendCommandResult(id, true, "", resultPayload);
     } else if (strcmp(name, "reboot") == 0) {
         sendCommandResult(id, true, "", resultPayload);
@@ -212,9 +219,12 @@ void sendAuth(const char *nonce) {
 void onWsEvent(WStype_t type, uint8_t *payload, size_t length) {
     switch (type) {
         case WStype_CONNECTED:
+            socketUp = true;
             authenticated = false;
+            lastPingMs = -1;
             break;
         case WStype_DISCONNECTED:
+            socketUp = false;
             authenticated = false;
             lastPingMs = -1;
             break;
@@ -228,8 +238,14 @@ void onWsEvent(WStype_t type, uint8_t *payload, size_t length) {
                 const char *nonce = doc["nonce"] | "";
                 if (nonce[0]) sendAuth(nonce);
             } else if (strcmp(msgType, "ping") == 0) {
+                // rtt_ms is the previous server-measured round trip.
                 long rtt = (long)(doc["rtt_ms"] | 0L);
-                if (rtt > 0 && rtt < 100000) lastPingMs = rtt;
+                if (rtt > 0 && rtt < 100000) {
+                    lastPingMs = rtt;
+                    lastPingAtMs = millis();
+                }
+                // Echo ts back untouched: a millisecond timestamp does not
+                // fit in a 32-bit long, so it must stay 64-bit.
                 JsonDocument pong;
                 pong["type"] = "pong";
                 if (!(doc["id"].isNull())) pong["id"] = doc["id"];
@@ -274,7 +290,9 @@ void uplinkLoop() {
         lastStatusMs = 0;
     } else if (!up && wifiUp) {
         wifiUp = false;
+        socketUp = false;
         authenticated = false;
+        lastPingMs = -1;
     }
     if (!up) return;
 
@@ -296,5 +314,11 @@ void uplinkLoop() {
 bool uplinkWifiUp() { return wifiUp; }
 long uplinkRssi() { return WiFi.RSSI(); }
 IPAddress uplinkLocalIp() { return WiFi.localIP(); }
+bool uplinkCloudConnected() { return socketUp; }
 bool uplinkCloudAuthed() { return authenticated; }
-long uplinkPingMs() { return lastPingMs; }
+
+long uplinkPingMs() {
+    if (lastPingMs < 0) return -1;
+    if (millis() - lastPingAtMs > PING_STALE_MS) return -1;
+    return lastPingMs;
+}

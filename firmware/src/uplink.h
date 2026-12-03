@@ -27,7 +27,8 @@ struct DeviceConfig {
 void uplinkBegin(const DeviceConfig &cfg);
 void uplinkLoop();
 bool uplinkWifiUp();
+bool uplinkCloudConnected();  // websocket open, maybe not authenticated yet
 bool uplinkCloudAuthed();
-long uplinkPingMs();
+long uplinkPingMs();  // last server-measured RTT, -1 until a fresh sample
 long uplinkRssi();
 IPAddress uplinkLocalIp();
