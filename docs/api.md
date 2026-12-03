@@ -1,0 +1,328 @@
+# Admin HTTP API
+
+Served by the Fiber app in `api/main.go`. Handlers live in `api/handlers/admin/`, response models in `api/models/models.go`.
+
+- Base path: `/api/v1/admin`, except `/health`, `/docs`, `/swagger.json`.
+- Content type: `application/json` for request and response bodies.
+- Timestamps: RFC3339 on input, RFC3339 with sub-second precision on output.
+- `:id` path parameters are the **ULID primary key** (`devices.id`), not the string `device_id`.
+
+## Authentication
+
+Every `/api/v1/admin` route passes through `middleware.AdminAuth`. The credential is `ADMIN_MASTER_PASSWORD`, accepted as either header:
+
+| Header | Value |
+| --- | --- |
+| `X-Api-Key` | the master password |
+| `Authorization` | `Bearer <master password>` |
+
+`X-Api-Key` wins when both are present. The comparison uses `crypto/subtle.ConstantTimeCompare`. A rejected request returns `401` and writes a `device_logs` row with `level=error`, `source=auth`, message `Admin authentication failed from <ip>` and fields `{method, path}`.
+
+```json
+{ "error": "Missing or invalid credentials", "code": 401 }
+```
+
+## Error shape
+
+All handler errors and the Fiber error handler return:
+
+```json
+{ "error": "Invalid request body", "code": 400 }
+```
+
+## Endpoints
+
+| Method | Path | Auth | Success |
+| --- | --- | --- | --- |
+| `GET` | `/health` | none | `200 {"status":"ok"}` |
+| `GET` | `/docs` | none | `200 text/html` Scalar page |
+| `GET` | `/swagger.json` | none | `200` OpenAPI file from `api/docs/swagger.json` |
+| `GET` | `/api/v1/admin/devices` | admin | `200` array of Device |
+| `POST` | `/api/v1/admin/devices` | admin | `201` Device |
+| `GET` | `/api/v1/admin/devices/:id` | admin | `200` Device |
+| `DELETE` | `/api/v1/admin/devices/:id` | admin | `204` |
+| `GET` | `/api/v1/admin/devices/:id/weather/live` | admin | `200` WeatherReading |
+| `GET` | `/api/v1/admin/devices/:id/weather/history` | admin | `200` array of WeatherReading |
+| `GET` | `/api/v1/admin/devices/:id/wifi/history` | admin | `200` array of WifiReading |
+| `POST` | `/api/v1/admin/devices/:id/commands` | admin | `202` command receipt |
+| `GET` | `/api/v1/admin/logs` | admin | `200` `{items,total}` |
+| `GET` | `/api/v1/admin/alerts` | admin | `200` `{items,open_count}` |
+| `POST` | `/api/v1/admin/alerts/:id/ack` | admin | `204` |
+| `GET` | `/api/v1/admin/beacons` | admin | `200` array of DeviceBeacon |
+| `GET` | `/api/v1/admin/pings` | admin | `200` array of DevicePing |
+
+The WebSocket endpoint `GET /ws/devices` is documented in [websocket-protocol.md](websocket-protocol.md).
+
+## Device object
+
+```json
+{
+  "id": "01JGF7Q8Z3K4M5N6P7Q8R9S0T1",
+  "device_id": "hall-1",
+  "name": "Hall 1",
+  "public_key_spki": "MCowBQYDK2VwAyEA...",
+  "location": "Diu Hall Roof",
+  "status": "active",
+  "online": true,
+  "created_at": "2026-11-02T08:15:04.120Z",
+  "last_seen_at": "2026-12-03T11:24:19.004Z",
+  "wifi_rssi_dbm": -63,
+  "rtt_ms": 42,
+  "free_heap_kb": 184,
+  "uptime_sec": 4210,
+  "firmware": "1.0.0-fw",
+  "ip": "192.168.1.50",
+  "ssid": "Tamal",
+  "status_at": "2026-12-03T11:24:18.900Z"
+}
+```
+
+`online` is computed from the in-memory hub (`hub.IsOnline`), not from the database. All snapshot fields from `wifi_rssi_dbm` to `status_at` are omitted when null. `status` is the registry status (`active` by default) and is independent of `online`.
+
+## Devices
+
+### GET /api/v1/admin/devices
+
+No query parameters. Returns every device ordered by `created_at ASC`.
+
+### POST /api/v1/admin/devices
+
+```json
+{
+  "device_id": "hall-1",
+  "name": "Hall 1",
+  "location": "Diu Hall Roof",
+  "public_key_spki": "MCowBQYDK2VwAyEA..."
+}
+```
+
+| Field | Required | Notes |
+| --- | --- | --- |
+| `device_id` | yes | Stable identity used in WebSocket auth, `UNIQUE`, 50 chars max |
+| `name` | yes | Display name |
+| `location` | no | Stored as empty string when omitted |
+| `public_key_spki` | yes | Base64 DER SubjectPublicKeyInfo for an Ed25519 public key |
+
+The server assigns the ULID `id`. Responses: `201` with the Device, `400 {"error":"device_id, name, and public_key_spki are required"}`, `409 {"error":"Failed to create device (device_id may already exist)"}` for any insert failure including the unique constraint.
+
+### GET /api/v1/admin/devices/:id
+
+`200` Device. `404 {"error":"Device not found"}` when no row has that ULID.
+
+### DELETE /api/v1/admin/devices/:id
+
+Deletes `weather_readings` and `wifi_readings` for the device, then the `devices` row; the schema's `ON DELETE CASCADE` removes logs, beacons, pings and alerts. Returns `204` with an empty body, `404` if the device does not exist.
+
+## Weather and Wi-Fi history
+
+### GET /api/v1/admin/devices/:id/weather/live
+
+Returns the newest `weather_readings` row for the device.
+
+```json
+{
+  "id": "7b4f0d1c-58a2-4e37-9f60-2c1d3e4f5a6b",
+  "device_id": "01JGF7Q8Z3K4M5N6P7Q8R9S0T1",
+  "recorded_at": "2026-12-03T11:24:00Z",
+  "temperature_c": 23.4,
+  "relative_humidity_pct": 51.2,
+  "pressure_hpa": 1012.7,
+  "light_level": 2840
+}
+```
+
+`weather_readings.device_id` holds the ULID. Responses: `200`, `404 {"error":"Device not found"}`, `404 {"error":"No live reading exists"}` when the device has no readings.
+
+### GET /api/v1/admin/devices/:id/weather/history
+
+| Query | Required | Format |
+| --- | --- | --- |
+| `from` | yes | RFC3339 |
+| `to` | yes | RFC3339 |
+
+`400 {"error":"Must provide both 'from' and 'to' timestamp parameters"}` when either is missing, `400 {"error":"Invalid timestamp format, must use RFC3339"}` on parse failure, `404` for an unknown device. Returns an array of WeatherReading ordered by `recorded_at ASC`, selected with `recorded_at >= from AND recorded_at < to` (upper bound exclusive).
+
+### GET /api/v1/admin/devices/:id/wifi/history
+
+Same parameters and validation as weather history. Returns `wifi_readings` rows ordered by `recorded_at ASC`:
+
+```json
+[
+  {
+    "id": "c1a2b3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d",
+    "device_id": "01JGF7Q8Z3K4M5N6P7Q8R9S0T1",
+    "recorded_at": "2026-12-03T11:20:02Z",
+    "rssi_dbm": -63,
+    "ssid": "Tamal"
+  }
+]
+```
+
+## Commands
+
+### POST /api/v1/admin/devices/:id/commands
+
+```json
+{
+  "name": "set_telemetry_interval",
+  "payload": { "sensors": { "interval_sec": 30 } }
+}
+```
+
+| Field | Required | Notes |
+| --- | --- | --- |
+| `name` | yes | `ping`, `reboot`, or `set_telemetry_interval` (`ws.AllowedCommands`) |
+| `payload` | no | Raw JSON forwarded to the device unchanged |
+
+Success:
+
+```json
+{
+  "message": "command sent",
+  "command_id": "9f4c1b8e-6a2d-4f70-9c31-2b0a7d5e4c11",
+  "name": "ping"
+}
+```
+
+| Status | Body |
+| --- | --- |
+| `202` | command receipt above; `command_id` is a fresh UUID |
+| `400` | `{"error":"name is required"}`, `{"error":"unknown command"}`, `{"error":"Invalid request body"}` |
+| `404` | `{"error":"Device not found"}` |
+| `503` | `{"error":"Device offline"}` when the hub has no live session for the ULID |
+| `500` | `{"error":"Failed to send command"}` |
+
+The response does not wait for the device. The device's `command_result` frame later produces a `device_logs` row containing `fields.command_id`, which is how the admin panel correlates acknowledgements.
+
+## Logs
+
+### GET /api/v1/admin/logs
+
+| Query | Required | Default | Notes |
+| --- | --- | --- | --- |
+| `device_id` | no | – | Exact match on `device_logs.device_id` (ULID) |
+| `level` | no | – | Exact match: `debug`, `info`, `warn`, `error` |
+| `source` | no | – | Exact match. This repo writes `device` and `auth` from the API, and `device`, `auth`, `internal` from the device simulator; the admin UI offers `device`, `wifi`, `ota`, `auth`, `ingest`, `api` |
+| `q` | no | – | Case-insensitive substring match on `message` only (`ILIKE '%q%'`) |
+| `limit` | no | `25` | Integer `1..500`; anything else returns `400` |
+| `offset` | no | `0` | Integer `>= 0`; anything else returns `400` |
+
+```json
+{
+  "items": [
+    {
+      "id": "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
+      "device_id": "01JGF7Q8Z3K4M5N6P7Q8R9S0T1",
+      "recorded_at": "2026-12-03T11:24:19Z",
+      "level": "info",
+      "source": "auth",
+      "message": "device online",
+      "fields": {
+        "device_id": "hall-1",
+        "name": "Hall 1",
+        "location": "Diu Hall Roof",
+        "firmware": "1.0.0-fw"
+      }
+    }
+  ],
+  "total": 128
+}
+```
+
+`total` is `COUNT(*)` with the same filters applied, ignoring `limit`/`offset`. Rows are ordered `recorded_at DESC`. `fields` is always an object, defaulting to `{}` when the column is empty.
+
+Query errors: `400 {"error":"limit must be between 1 and 500"}`, `400 {"error":"offset must be >= 0"}`, `500` for count or select failures.
+
+## Alerts
+
+### GET /api/v1/admin/alerts
+
+| Query | Required | Default | Notes |
+| --- | --- | --- | --- |
+| `limit` | no | `50` | Values outside `1..500` are ignored and the default is used |
+| `acknowledged` | no | no filter | Only the exact strings `true` or `false` apply a filter; other values are ignored |
+
+```json
+{
+  "items": [
+    {
+      "id": "f1e2d3c4-b5a6-4978-8a9b-0c1d2e3f4a5b",
+      "created_at": "2026-12-03T11:10:00Z",
+      "device_id": "01JGF7Q8Z3K4M5N6P7Q8R9S0T1",
+      "severity": "critical",
+      "title": "Device offline",
+      "detail": "Last seen 2026-12-03T11:05:12Z.",
+      "acknowledged": false
+    }
+  ],
+  "open_count": 3
+}
+```
+
+`open_count` counts all unacknowledged alerts, independent of the `acknowledged` filter. Ordering is `created_at DESC`. `device_id` is an empty string for fleet-wide alerts.
+
+Alert sources in code:
+
+| Severity | Title | Produced by |
+| --- | --- | --- |
+| `info` | `Device back online` | WebSocket auth success |
+| `warning` | `Weak Wi-Fi signal` | Status frame whose RSSI crosses below `-75` dBm |
+| `critical` | `Device offline` | 60 s sweep for devices with no session and `last_seen_at` older than 3 minutes |
+
+### POST /api/v1/admin/alerts/:id/ack
+
+Sets `acknowledged = true`. `204` on success. `400 {"error":"Invalid alert id"}` when the path segment is not a UUID. The update is not checked for row count, so an unknown UUID still returns `204`.
+
+## Beacons
+
+### GET /api/v1/admin/beacons
+
+| Query | Required | Default | Notes |
+| --- | --- | --- | --- |
+| `limit` | no | `30` | Values outside `1..500` are ignored |
+| `from` | no | – | RFC3339 lower bound on `recorded_at`; unparsable values are ignored |
+
+Returns an array ordered `recorded_at DESC`:
+
+```json
+[
+  {
+    "id": "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d",
+    "device_id": "01JGF7Q8Z3K4M5N6P7Q8R9S0T1",
+    "recorded_at": "2026-12-03T11:24:18Z",
+    "wifi_rssi_dbm": -63,
+    "free_heap_kb": 184,
+    "uptime_sec": 4210,
+    "firmware": "1.0.0-fw",
+    "ip": "192.168.1.50",
+    "ssid": "Tamal"
+  }
+]
+```
+
+The underlying query supports a `device_id` filter, but the handler does not read that parameter, so the API has no per-device beacon filter.
+
+## Pings
+
+### GET /api/v1/admin/pings
+
+| Query | Required | Default | Notes |
+| --- | --- | --- | --- |
+| `limit` | no | `500` | Values outside `1..5000` are ignored |
+| `device_id` | no | – | Exact match on the ULID column |
+| `from` | no | – | RFC3339 lower bound on `recorded_at`; unparsable values are ignored |
+
+Returns server-measured RTT samples ordered `recorded_at ASC`:
+
+```json
+[
+  {
+    "id": "b2c3d4e5-f6a7-4b8c-9d0e-1f2a3b4c5d6e",
+    "device_id": "01JGF7Q8Z3K4M5N6P7Q8R9S0T1",
+    "recorded_at": "2026-12-03T11:24:03Z",
+    "latency_ms": 42
+  }
+]
+```
+
+Only pongs to server-initiated pings create rows, so the maximum rate is one sample per device per 15 seconds. Because the list is capped at the oldest `limit` rows after an ascending sort, a `limit` smaller than the number of samples in the window returns the earliest rows, not the latest.
