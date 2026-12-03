@@ -106,7 +106,6 @@ func main() {
 		}
 	}()
 
-	// Retention: drop telemetry-derived rows older than 30 days.
 	go func() {
 		retain := 30 * 24 * time.Hour
 		run := func() {
