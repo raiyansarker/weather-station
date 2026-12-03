@@ -1,58 +1,66 @@
 #include <Arduino.h>
 
+#include "uplink.h"
 #include "config.h"
-#include "ui.h"
-#include "wifi_link.h"
+#include "config_generated.h"
 #include "screens.h"
-#include "sensors.h"
+#include "readings.h"
+#include "ui.h"
+
+static void fillConfig(DeviceConfig &cfg) {
+    snprintf(cfg.deviceId, sizeof(cfg.deviceId), "%s", CONFIG_DEVICE_ID);
+    snprintf(cfg.name, sizeof(cfg.name), "%s", CONFIG_NAME);
+    snprintf(cfg.location, sizeof(cfg.location), "%s", CONFIG_LOCATION);
+    snprintf(cfg.ssid, sizeof(cfg.ssid), "%s", CONFIG_WIFI_SSID);
+    snprintf(cfg.password, sizeof(cfg.password), "%s", CONFIG_WIFI_PASS);
+    snprintf(cfg.wsHost, sizeof(cfg.wsHost), "%s", CONFIG_WS_HOST);
+    cfg.wsPort = CONFIG_WS_PORT;
+    snprintf(cfg.wsPath, sizeof(cfg.wsPath), "%s", CONFIG_WS_PATH);
+    cfg.wsTls = CONFIG_WS_TLS;
+    memcpy(cfg.seed, CONFIG_SEED, 32);
+    cfg.sensorsEnabled = CONFIG_SENSORS_ENABLED;
+    cfg.sensorsIntervalSec = CONFIG_SENSORS_INTERVAL_SEC;
+    cfg.internalEnabled = CONFIG_INTERNAL_ENABLED;
+    cfg.internalIntervalSec = CONFIG_INTERNAL_INTERVAL_SEC;
+}
 
 unsigned long lastUpdate = 0;
 bool wasConnected = false;
+DeviceConfig cfg;
+bool cfgOk = false;
 
 void setup() {
     Serial.begin(115200);
 
     displayInit();
 
-    // Connect to Wi-Fi (station mode); auto-reconnect if the link drops.
-    // This also starts the background cloud-ping task.
-    wifiConnect();
-
-    // Show the connecting screen right away
-    screensDrawConnecting();
+    fillConfig(cfg);
+    cfgOk = true;
+    Serial.printf("config: device=%s ws=%s:%u%s\n",
+                  cfg.deviceId, cfg.wsHost, cfg.wsPort, cfg.wsPath);
+    uplinkBegin(cfg);
 }
 
 void loop() {
-    // Connected: the normal 5 s cadence. Connecting: redraw fast so the
-    // dots animate and the screen never looks frozen.
+    uplinkLoop();
+
     unsigned long interval =
-        wifiConnected() ? DISPLAY_UPDATE_MS : CONNECTING_UPDATE_MS;
+        uplinkWifiUp() ? DISPLAY_UPDATE_MS : CONNECTING_UPDATE_MS;
     if (millis() - lastUpdate < interval) return;
     lastUpdate = millis();
 
-    if (!wifiConnected()) {
+    if (!uplinkWifiUp()) {
         screensDrawConnecting();
-
-        if (wasConnected) {
-            Serial.println("Wi-Fi connection lost, reconnecting...");
-            wasConnected = false;
-        }
+        wasConnected = false;
     } else {
         if (!wasConnected) {
-            Serial.print("Connected! IP: ");
-            Serial.println(wifiLocalIp());
+            Serial.printf("wifi: connected ip=%s\n", uplinkLocalIp().toString().c_str());
             wasConnected = true;
-            screensReset();  // start on the first screen
+            screensReset();
         }
 
-        // Rotate to the next screen when the dwell time is up
         screensAdvanceIfDue();
-
         sensorsUpdate();
         screensDraw();
-
-        Serial.print("RSSI: ");
-        Serial.print(wifiRssi());
-        Serial.println(" dBm");
     }
 }

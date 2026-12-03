@@ -2,11 +2,11 @@
 #include <stdarg.h>
 
 #include "screens.h"
+#include "uplink.h"
 #include "config.h"
+#include "config_generated.h"
 #include "ui.h"
-#include "wifi_link.h"
-#include "sensors.h"
-#include "telemetry.h"
+#include "readings.h"
 
 namespace {
 
@@ -32,30 +32,29 @@ void buildSensors(UiPage &page) {
 void buildNetwork(UiPage &page) {
     page.title = "NETWORK";
     page.layout = UI_LAYOUT_NETWORK;
-    long rssi = wifiRssi();
-    page.signalBars = uiRssiToBars(rssi);
-    setRow(page.rows[0], false, "%s", WIFI_SSID);
-    setRow(page.rows[1], true, "%ld dBm", rssi);
-    setRow(page.rows[2], false, "IP %s", wifiLocalIp().toString().c_str());
-    long ping = wifiPingMs();
-    if (ping >= 0)
-        setRow(page.rows[3], false, "PING %ld ms", ping);
+    page.signalBars = uiRssiToBars(uplinkRssi());
+    setRow(page.rows[0], false, "%s", CONFIG_WIFI_SSID);
+    long ping = uplinkPingMs();
+    if (!uplinkCloudAuthed())
+        setRow(page.rows[1], true, "PING disconnected");
+    else if (ping >= 0)
+        setRow(page.rows[1], true, "PING %ld ms", ping);
     else
-        setRow(page.rows[3], false, "PING --");
-    page.rowCount = 4;
+        setRow(page.rows[1], true, "PING waiting");
+    page.rowCount = 2;
 }
 
 void buildDevice(UiPage &page) {
     page.title = "DEVICE";
     page.layout = UI_LAYOUT_DEVICE;
     page.signalBars = -1;
-    unsigned long up = telemetryUptimeSec();
+    unsigned long up = readingsUptimeSec();
     setRow(page.rows[0], false, "UP %lud %02lu:%02lu:%02lu",
            up / 86400, (up % 86400) / 3600, (up % 3600) / 60, up % 60);
     setRow(page.rows[1], false, "RAM %u/%u KB",
-           telemetryFreeHeapKb(), telemetryHeapSizeKb());
-    setRow(page.rows[2], false, "MIN FREE %u KB", telemetryMinFreeHeapKb());
-    setRow(page.rows[3], false, "CPU %uMHz %dC", telemetryCpuMhz(), telemetryChipTempC());
+           readingsFreeHeapKb(), readingsHeapSizeKb());
+    setRow(page.rows[2], false, "MIN FREE %u KB", readingsMinFreeHeapKb());
+    setRow(page.rows[3], false, "CPU %uMHz %dC", readingsCpuMhz(), readingsChipTempC());
     page.rowCount = 4;
 }
 
@@ -99,5 +98,16 @@ void screensDraw() {
 }
 
 void screensDrawConnecting() {
-    displayShowConnecting(WIFI_SSID, (millis() / 400) % 4);
+    displayShowConnecting(CONFIG_WIFI_SSID, (millis() / 400) % 4);
+}
+
+void screensDrawFatal(const char *line1, const char *line2) {
+    UiPage page = {0};
+    page.title = "CONFIG ERROR";
+    page.layout = UI_LAYOUT_DEFAULT;
+    page.signalBars = -1;
+    setRow(page.rows[0], true, "%s", line1);
+    setRow(page.rows[1], false, "%s", line2);
+    page.rowCount = 2;
+    displayShow(page);
 }

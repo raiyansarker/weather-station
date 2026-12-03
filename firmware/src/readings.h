@@ -1,6 +1,12 @@
 #pragma once
 
-// Live device telemetry: uptime, heap, CPU.
+#include <Arduino.h>
+
+void sensorsUpdate();
+float sensorsTemperatureC();
+float sensorsHumidityPct();
+float sensorsPressureHpa();
+
 unsigned long telemetryUptimeSec();
 unsigned telemetryFreeHeapKb();
 unsigned telemetryHeapSizeKb();
