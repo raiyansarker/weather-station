@@ -96,9 +96,13 @@ func toDeviceLog(r database.DeviceLog) models.DeviceLog {
 	if len(r.Fields) > 0 {
 		fields = json.RawMessage(r.Fields)
 	}
+	deviceID := ""
+	if r.DeviceID.Valid {
+		deviceID = r.DeviceID.String
+	}
 	return models.DeviceLog{
 		ID:         id,
-		DeviceID:   r.DeviceID,
+		DeviceID:   deviceID,
 		RecordedAt: r.RecordedAt.Time,
 		Level:      r.Level,
 		Source:     r.Source,

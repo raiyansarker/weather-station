@@ -79,8 +79,22 @@ DELETE FROM wifi_readings WHERE device_id = $1;
 INSERT INTO device_logs (
     recorded_at, device_id, level, source, message, fields
 ) VALUES (
-    $1, $2, $3, $4, $5, $6
+    sqlc.arg('recorded_at'),
+    sqlc.narg('device_id')::text,
+    sqlc.arg('level'),
+    sqlc.arg('source'),
+    sqlc.arg('message'),
+    sqlc.arg('fields')::text::jsonb
 ) RETURNING *;
+
+-- name: DeleteOldDeviceLogs :execrows
+DELETE FROM device_logs WHERE recorded_at < $1;
+
+-- name: DeleteOldBeacons :execrows
+DELETE FROM device_beacons WHERE recorded_at < $1;
+
+-- name: DeleteOldPings :execrows
+DELETE FROM device_pings WHERE recorded_at < $1;
 
 -- name: CountDeviceLogs :one
 SELECT count(*)::bigint

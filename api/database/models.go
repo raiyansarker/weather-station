@@ -42,7 +42,7 @@ type DeviceBeacon struct {
 type DeviceLog struct {
 	ID         pgtype.UUID        `json:"id"`
 	RecordedAt pgtype.Timestamptz `json:"recorded_at"`
-	DeviceID   string             `json:"device_id"`
+	DeviceID   pgtype.Text        `json:"device_id"`
 	Level      string             `json:"level"`
 	Source     string             `json:"source"`
 	Message    string             `json:"message"`

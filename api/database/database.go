@@ -46,6 +46,13 @@ func ConnectDB(dsn string) {
 DO $$
 BEGIN
 	IF EXISTS (
+		SELECT 1 FROM information_schema.columns
+		WHERE table_name = 'device_logs' AND column_name = 'device_id' AND is_nullable = 'NO'
+	) THEN
+		ALTER TABLE device_logs ALTER COLUMN device_id DROP NOT NULL;
+	END IF;
+
+	IF EXISTS (
 		SELECT 1 FROM information_schema.tables WHERE table_name = 'devices'
 	) AND NOT EXISTS (
 		SELECT 1 FROM information_schema.columns

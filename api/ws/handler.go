@@ -12,6 +12,7 @@ import (
 	"github.com/gofiber/contrib/websocket"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/raiyan/weather-station/api/database"
+	"github.com/raiyan/weather-station/api/fleetlog"
 	"github.com/raiyan/weather-station/api/hub"
 )
 
@@ -93,6 +94,8 @@ func (h *Handler) Handle(c *websocket.Conn) {
 				return
 			}
 			if err := VerifyAuthSignature(device.PublicKeySpki, frame.DeviceID, nonce, frame.Signature); err != nil {
+				fleetlog.Entry(context.Background(), h.Queries, "error", "auth",
+					"WS auth signature verification failed", &device.ID, nil)
 				_ = conn.WriteJSON(ErrorFrame{Type: TypeError, Message: "auth failed"})
 				return
 			}
@@ -164,11 +167,11 @@ func (h *Handler) Handle(c *websocket.Conn) {
 			}
 			_, err := h.Queries.InsertDeviceLog(context.Background(), database.InsertDeviceLogParams{
 				RecordedAt: pgtype.Timestamptz{Time: recordedAt, Valid: true},
-				DeviceID:   deviceID,
+				DeviceID:   pgtype.Text{String: deviceID, Valid: true},
 				Level:      level,
 				Source:     source,
 				Message:    frame.Message,
-				Fields:     []byte(fields),
+				Fields:     string(fields),
 			})
 			if err != nil {
 				log.Printf("ws: insert log %s: %v", deviceID, err)
@@ -255,7 +258,24 @@ func (h *Handler) Handle(c *websocket.Conn) {
 				_ = conn.WriteJSON(ErrorFrame{Type: TypeError, Message: "not authenticated"})
 				continue
 			}
-			log.Printf("ws: command_result from %s: %s", deviceID, string(raw))
+			var frame CommandResultFrame
+			if err := json.Unmarshal(raw, &frame); err == nil {
+				level := "info"
+				if !frame.OK {
+					level = "error"
+				}
+				msg := "Command " + frame.ID + " executed successfully"
+				if !frame.OK {
+					msg = "Command " + frame.ID + " failed: " + frame.Error
+				}
+				fleetlog.Entry(context.Background(), h.Queries, level, "device", msg, &deviceID, map[string]any{
+					"command_id": frame.ID,
+					"ok":         frame.OK,
+					"error":      frame.Error,
+				})
+			} else {
+				log.Printf("ws: command_result from %s: %s", deviceID, string(raw))
+			}
 
 		case TypePong:
 			if !authenticated {

@@ -1,9 +1,12 @@
 package main
 
 import (
+	"context"
 	"log"
 	"strings"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/gofiber/contrib/websocket"
 	"github.com/gofiber/fiber/v2"
@@ -70,7 +73,7 @@ func main() {
 	})
 	app.Get("/ws/devices", websocket.New(wsHandler.Handle))
 
-	adminGroup := app.Group("/api/v1/admin", middleware.AdminAuth(cfg.Admin.MasterPassword))
+	adminGroup := app.Group("/api/v1/admin", middleware.AdminAuth(cfg.Admin.MasterPassword, database.DBQueries))
 	adminGroup.Post("/devices", adminHandler.CreateDevice)
 	adminGroup.Get("/devices", adminHandler.ListDevices)
 	adminGroup.Get("/devices/:id", adminHandler.GetDevice)
@@ -100,6 +103,30 @@ func main() {
 		defer t.Stop()
 		for range t.C {
 			adminHandler.SweepOfflineAlerts(3 * time.Minute)
+		}
+	}()
+
+	// Retention: drop telemetry-derived rows older than 30 days.
+	go func() {
+		retain := 30 * 24 * time.Hour
+		run := func() {
+			cutoff := time.Now().Add(-retain)
+			ctx := context.Background()
+			if n, err := database.DBQueries.DeleteOldDeviceLogs(ctx, pgtype.Timestamptz{Time: cutoff, Valid: true}); err == nil && n > 0 {
+				log.Printf("retention: deleted %d old device logs", n)
+			}
+			if n, err := database.DBQueries.DeleteOldBeacons(ctx, pgtype.Timestamptz{Time: cutoff, Valid: true}); err == nil && n > 0 {
+				log.Printf("retention: deleted %d old beacons", n)
+			}
+			if n, err := database.DBQueries.DeleteOldPings(ctx, pgtype.Timestamptz{Time: cutoff, Valid: true}); err == nil && n > 0 {
+				log.Printf("retention: deleted %d old pings", n)
+			}
+		}
+		run()
+		t := time.NewTicker(24 * time.Hour)
+		defer t.Stop()
+		for range t.C {
+			run()
 		}
 	}()
 

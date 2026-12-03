@@ -45,7 +45,7 @@ CREATE INDEX IF NOT EXISTS wifi_readings_device_id_recorded_at_idx
 CREATE TABLE IF NOT EXISTS device_logs (
     id UUID NOT NULL DEFAULT gen_random_uuid(),
     recorded_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    device_id VARCHAR(26) NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+    device_id VARCHAR(26) REFERENCES devices(id) ON DELETE CASCADE,
     level TEXT NOT NULL,
     source TEXT NOT NULL DEFAULT 'device',
     message TEXT NOT NULL,

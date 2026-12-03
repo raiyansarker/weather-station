@@ -112,6 +112,42 @@ func (q *Queries) DeleteDevice(ctx context.Context, id string) error {
 	return err
 }
 
+const deleteOldBeacons = `-- name: DeleteOldBeacons :execrows
+DELETE FROM device_beacons WHERE recorded_at < $1
+`
+
+func (q *Queries) DeleteOldBeacons(ctx context.Context, recordedAt pgtype.Timestamptz) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteOldBeacons, recordedAt)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const deleteOldDeviceLogs = `-- name: DeleteOldDeviceLogs :execrows
+DELETE FROM device_logs WHERE recorded_at < $1
+`
+
+func (q *Queries) DeleteOldDeviceLogs(ctx context.Context, recordedAt pgtype.Timestamptz) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteOldDeviceLogs, recordedAt)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const deleteOldPings = `-- name: DeleteOldPings :execrows
+DELETE FROM device_pings WHERE recorded_at < $1
+`
+
+func (q *Queries) DeleteOldPings(ctx context.Context, recordedAt pgtype.Timestamptz) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteOldPings, recordedAt)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const deleteWeatherReadingsByDevice = `-- name: DeleteWeatherReadingsByDevice :exec
 DELETE FROM weather_readings WHERE device_id = $1
 `
@@ -358,17 +394,22 @@ const insertDeviceLog = `-- name: InsertDeviceLog :one
 INSERT INTO device_logs (
     recorded_at, device_id, level, source, message, fields
 ) VALUES (
-    $1, $2, $3, $4, $5, $6
+    $1,
+    $2::text,
+    $3,
+    $4,
+    $5,
+    $6::text::jsonb
 ) RETURNING id, recorded_at, device_id, level, source, message, fields
 `
 
 type InsertDeviceLogParams struct {
 	RecordedAt pgtype.Timestamptz `json:"recorded_at"`
-	DeviceID   string             `json:"device_id"`
+	DeviceID   pgtype.Text        `json:"device_id"`
 	Level      string             `json:"level"`
 	Source     string             `json:"source"`
 	Message    string             `json:"message"`
-	Fields     []byte             `json:"fields"`
+	Fields     string             `json:"fields"`
 }
 
 func (q *Queries) InsertDeviceLog(ctx context.Context, arg InsertDeviceLogParams) (DeviceLog, error) {
