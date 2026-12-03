@@ -183,8 +183,6 @@ func (h *Handler) ListPings(c *fiber.Ctx) error {
 	return c.JSON(items)
 }
 
-// SweepOfflineAlerts inserts a critical alert for each device that has been
-// unreachable longer than offlineAfter, deduplicating against open alerts.
 func (h *Handler) SweepOfflineAlerts(offlineAfter time.Duration) {
 	devices, err := h.Queries.ListDevices(context.Background())
 	if err != nil {

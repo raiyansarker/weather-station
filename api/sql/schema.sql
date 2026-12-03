@@ -56,7 +56,6 @@ CREATE TABLE IF NOT EXISTS device_logs (
 CREATE INDEX IF NOT EXISTS device_logs_device_id_recorded_at_idx
     ON device_logs (device_id, recorded_at DESC);
 
--- Historical beacon snapshots (appended on each device status frame).
 CREATE TABLE IF NOT EXISTS device_beacons (
     recorded_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     id UUID NOT NULL DEFAULT gen_random_uuid(),
@@ -76,7 +75,6 @@ CREATE INDEX IF NOT EXISTS device_beacons_recorded_at_idx
 CREATE INDEX IF NOT EXISTS device_beacons_device_id_recorded_at_idx
     ON device_beacons (device_id, recorded_at DESC);
 
--- Application-level RTT probe samples (appended on each device pong).
 CREATE TABLE IF NOT EXISTS device_pings (
     recorded_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     id UUID NOT NULL DEFAULT gen_random_uuid(),
@@ -88,7 +86,6 @@ CREATE TABLE IF NOT EXISTS device_pings (
 CREATE INDEX IF NOT EXISTS device_pings_recorded_at_idx
     ON device_pings (recorded_at DESC);
 
--- Fleet events surfaced on the dashboard; acknowledged by an admin action.
 CREATE TABLE IF NOT EXISTS fleet_alerts (
     id UUID NOT NULL DEFAULT gen_random_uuid(),
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
