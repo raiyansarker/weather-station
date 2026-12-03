@@ -1,0 +1,7 @@
+{
+  "name": "tweetnacl",
+  "version": "20140427",
+  "description": "TweetNaCl - public domain crypto by djb. Used here only for Ed25519 signatures (device auth).",
+  "license": "Public Domain",
+  "frameworks": "arduino"
+}
