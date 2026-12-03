@@ -114,8 +114,13 @@ func main() {
 
 	go func() {
 		retain := 30 * 24 * time.Hour
+		// Alerts outlive samples: a resolved incident is still useful history,
+		// and an alert nobody acknowledged in three months is noise.
+		retainResolvedAlerts := 30 * 24 * time.Hour
+		retainOpenAlerts := 90 * 24 * time.Hour
 		run := func() {
-			cutoff := time.Now().Add(-retain)
+			now := time.Now()
+			cutoff := now.Add(-retain)
 			ctx := context.Background()
 			if n, err := database.DBQueries.DeleteOldDeviceLogs(ctx, pgtype.Timestamptz{Time: cutoff, Valid: true}); err == nil && n > 0 {
 				log.Printf("retention: deleted %d old device logs", n)
@@ -125,6 +130,14 @@ func main() {
 			}
 			if n, err := database.DBQueries.DeleteOldPings(ctx, pgtype.Timestamptz{Time: cutoff, Valid: true}); err == nil && n > 0 {
 				log.Printf("retention: deleted %d old pings", n)
+			}
+			resolvedCutoff := pgtype.Timestamptz{Time: now.Add(-retainResolvedAlerts), Valid: true}
+			if n, err := database.DBQueries.DeleteOldAcknowledgedAlerts(ctx, resolvedCutoff); err == nil && n > 0 {
+				log.Printf("retention: deleted %d acknowledged alerts", n)
+			}
+			openCutoff := pgtype.Timestamptz{Time: now.Add(-retainOpenAlerts), Valid: true}
+			if n, err := database.DBQueries.DeleteOldOpenAlerts(ctx, openCutoff); err == nil && n > 0 {
+				log.Printf("retention: deleted %d stale open alerts", n)
 			}
 		}
 		run()

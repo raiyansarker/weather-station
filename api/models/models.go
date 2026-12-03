@@ -97,6 +97,8 @@ type FleetAlert struct {
 type FleetAlertList struct {
 	Items     []FleetAlert `json:"items"`
 	OpenCount int64        `json:"open_count"`
+	// Total matches the filters, so a paged client can size its pages.
+	Total int64 `json:"total"`
 }
 
 type DeviceBeacon struct {

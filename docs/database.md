@@ -127,14 +127,14 @@ Primary key: `(recorded_at, id)`. Indexes: `device_beacons_recorded_at_idx (reco
 
 ## device_pings
 
-Server-measured RTT samples, one per `pong` frame carrying a timestamp.
+Server-measured RTT samples, one per accepted `pong` frame. A probe is timed from when the server sent it, and a round trip over 10 s is discarded instead of stored ([websocket-protocol.md](websocket-protocol.md#ping-and-pong)).
 
 | Column | Type | Default / constraint | Purpose |
 | --- | --- | --- | --- |
 | `recorded_at` | `timestamptz` | not null, `NOW()` | Ingest time |
 | `id` | `uuid` | not null, `gen_random_uuid()` | Row id |
 | `device_id` | `varchar(26)` | not null, references `devices(id)` `ON DELETE CASCADE` | Owning device ULID |
-| `latency_ms` | `integer` | not null | Measured `now - ts` |
+| `latency_ms` | `integer` | not null | Server-measured round trip, at most 10 000 ms |
 
 Primary key: `(recorded_at, id)`. Index: `device_pings_recorded_at_idx (recorded_at DESC)`.
 
@@ -148,15 +148,17 @@ Primary key: `(recorded_at, id)`. Index: `device_pings_recorded_at_idx (recorded
 | `severity` | `text` | not null | `info`, `warning`, `critical` in current code |
 | `title` | `text` | not null | Short label |
 | `detail` | `text` | not null, `''` | Explanation |
-| `acknowledged` | `boolean` | not null, `false` | Set by `POST /alerts/:id/ack` |
+| `acknowledged` | `boolean` | not null, `false` | Set by `POST /alerts/:id/ack`, and by the auto-resolve below |
 
 Indexes: `fleet_alerts_created_at_idx (created_at DESC)`, `fleet_alerts_open_idx (acknowledged, created_at DESC)`.
 
 Deduplication: the offline sweep skips a device that already has an unacknowledged alert whose title is `Device offline`.
 
+Auto-resolve: a successful WebSocket auth acknowledges every open alert for that device whose title is `Device offline` (`ResolveOpenFleetAlerts`), immediately before it inserts the `Device back online` entry. A reconnect therefore closes its own outage instead of leaving a resolved alert in the open list.
+
 ## Retention
 
-`api/main.go` runs a retention task at startup and then every 24 hours with a 30-day cutoff (`now - 30*24h`):
+`api/main.go` runs a retention task at startup and then every 24 hours with a 30-day cutoff (`now - 30*24h`) for samples, and two cutoffs for alerts:
 
 | Table | Pruned |
 | --- | --- |
@@ -165,10 +167,10 @@ Deduplication: the offline sweep skips a device that already has an unacknowledg
 | `device_pings` | yes |
 | `weather_readings` | no |
 | `wifi_readings` | no |
-| `fleet_alerts` | no |
+| `fleet_alerts` | yes |
 | `devices` | no |
 
-Deletion is `WHERE recorded_at < cutoff`. Weather readings, Wi-Fi readings and alerts therefore grow without bound and must be pruned externally if that matters.
+Deletion is `WHERE recorded_at < cutoff`. `fleet_alerts` is pruned by `created_at` with two windows: acknowledged rows older than 30 days, and still-unacknowledged rows older than 90 days (`DeleteOldAcknowledgedAlerts`, `DeleteOldOpenAlerts`). Weather and Wi-Fi readings therefore grow without bound and must be pruned externally if that matters.
 
 ## Schema lifecycle
 

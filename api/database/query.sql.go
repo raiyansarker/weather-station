@@ -48,6 +48,24 @@ func (q *Queries) CountDeviceLogs(ctx context.Context, arg CountDeviceLogsParams
 	return column_1, err
 }
 
+const countFleetAlerts = `-- name: CountFleetAlerts :one
+SELECT count(*)::bigint FROM fleet_alerts
+WHERE ($1::boolean IS NULL OR acknowledged = $1)
+  AND ($2::text IS NULL OR severity = $2)
+`
+
+type CountFleetAlertsParams struct {
+	Acknowledged pgtype.Bool `json:"acknowledged"`
+	Severity     pgtype.Text `json:"severity"`
+}
+
+func (q *Queries) CountFleetAlerts(ctx context.Context, arg CountFleetAlertsParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countFleetAlerts, arg.Acknowledged, arg.Severity)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const countOpenFleetAlerts = `-- name: CountOpenFleetAlerts :one
 SELECT count(*)::bigint FROM fleet_alerts WHERE acknowledged = FALSE
 `
@@ -112,6 +130,18 @@ func (q *Queries) DeleteDevice(ctx context.Context, id string) error {
 	return err
 }
 
+const deleteOldAcknowledgedAlerts = `-- name: DeleteOldAcknowledgedAlerts :execrows
+DELETE FROM fleet_alerts WHERE acknowledged = TRUE AND created_at < $1
+`
+
+func (q *Queries) DeleteOldAcknowledgedAlerts(ctx context.Context, createdAt pgtype.Timestamptz) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteOldAcknowledgedAlerts, createdAt)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const deleteOldBeacons = `-- name: DeleteOldBeacons :execrows
 DELETE FROM device_beacons WHERE recorded_at < $1
 `
@@ -130,6 +160,18 @@ DELETE FROM device_logs WHERE recorded_at < $1
 
 func (q *Queries) DeleteOldDeviceLogs(ctx context.Context, recordedAt pgtype.Timestamptz) (int64, error) {
 	result, err := q.db.Exec(ctx, deleteOldDeviceLogs, recordedAt)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const deleteOldOpenAlerts = `-- name: DeleteOldOpenAlerts :execrows
+DELETE FROM fleet_alerts WHERE acknowledged = FALSE AND created_at < $1
+`
+
+func (q *Queries) DeleteOldOpenAlerts(ctx context.Context, createdAt pgtype.Timestamptz) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteOldOpenAlerts, createdAt)
 	if err != nil {
 		return 0, err
 	}
@@ -659,17 +701,25 @@ func (q *Queries) ListDevices(ctx context.Context) ([]Device, error) {
 const listFleetAlerts = `-- name: ListFleetAlerts :many
 SELECT id, created_at, device_id, severity, title, detail, acknowledged FROM fleet_alerts
 WHERE ($1::boolean IS NULL OR acknowledged = $1)
+  AND ($2::text IS NULL OR severity = $2)
 ORDER BY created_at DESC
-LIMIT $2
+LIMIT $3 OFFSET $4
 `
 
 type ListFleetAlertsParams struct {
 	Acknowledged pgtype.Bool `json:"acknowledged"`
+	Severity     pgtype.Text `json:"severity"`
 	LimitCount   int32       `json:"limit_count"`
+	OffsetCount  int32       `json:"offset_count"`
 }
 
 func (q *Queries) ListFleetAlerts(ctx context.Context, arg ListFleetAlertsParams) ([]FleetAlert, error) {
-	rows, err := q.db.Query(ctx, listFleetAlerts, arg.Acknowledged, arg.LimitCount)
+	rows, err := q.db.Query(ctx, listFleetAlerts,
+		arg.Acknowledged,
+		arg.Severity,
+		arg.LimitCount,
+		arg.OffsetCount,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -777,6 +827,26 @@ func (q *Queries) ListRecentPings(ctx context.Context, arg ListRecentPingsParams
 		return nil, err
 	}
 	return items, nil
+}
+
+const resolveOpenFleetAlerts = `-- name: ResolveOpenFleetAlerts :execrows
+UPDATE fleet_alerts SET acknowledged = TRUE
+WHERE acknowledged = FALSE
+  AND title = $1
+  AND ($2::text IS NULL OR device_id = $2)
+`
+
+type ResolveOpenFleetAlertsParams struct {
+	Title    string      `json:"title"`
+	DeviceID pgtype.Text `json:"device_id"`
+}
+
+func (q *Queries) ResolveOpenFleetAlerts(ctx context.Context, arg ResolveOpenFleetAlertsParams) (int64, error) {
+	result, err := q.db.Exec(ctx, resolveOpenFleetAlerts, arg.Title, arg.DeviceID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const updateDeviceLastSeen = `-- name: UpdateDeviceLastSeen :exec

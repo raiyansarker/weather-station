@@ -96,6 +96,12 @@ DELETE FROM device_beacons WHERE recorded_at < $1;
 -- name: DeleteOldPings :execrows
 DELETE FROM device_pings WHERE recorded_at < $1;
 
+-- name: DeleteOldAcknowledgedAlerts :execrows
+DELETE FROM fleet_alerts WHERE acknowledged = TRUE AND created_at < $1;
+
+-- name: DeleteOldOpenAlerts :execrows
+DELETE FROM fleet_alerts WHERE acknowledged = FALSE AND created_at < $1;
+
 -- name: CountDeviceLogs :one
 SELECT count(*)::bigint
 FROM device_logs
@@ -148,14 +154,26 @@ RETURNING *;
 -- name: ListFleetAlerts :many
 SELECT * FROM fleet_alerts
 WHERE (sqlc.narg('acknowledged')::boolean IS NULL OR acknowledged = sqlc.narg('acknowledged'))
+  AND (sqlc.narg('severity')::text IS NULL OR severity = sqlc.narg('severity'))
 ORDER BY created_at DESC
-LIMIT sqlc.arg('limit_count');
+LIMIT sqlc.arg('limit_count') OFFSET sqlc.arg('offset_count');
+
+-- name: CountFleetAlerts :one
+SELECT count(*)::bigint FROM fleet_alerts
+WHERE (sqlc.narg('acknowledged')::boolean IS NULL OR acknowledged = sqlc.narg('acknowledged'))
+  AND (sqlc.narg('severity')::text IS NULL OR severity = sqlc.narg('severity'));
 
 -- name: CountOpenFleetAlerts :one
 SELECT count(*)::bigint FROM fleet_alerts WHERE acknowledged = FALSE;
 
 -- name: AcknowledgeFleetAlert :exec
 UPDATE fleet_alerts SET acknowledged = TRUE WHERE id = $1;
+
+-- name: ResolveOpenFleetAlerts :execrows
+UPDATE fleet_alerts SET acknowledged = TRUE
+WHERE acknowledged = FALSE
+  AND title = sqlc.arg('title')
+  AND (sqlc.narg('device_id')::text IS NULL OR device_id = sqlc.narg('device_id'));
 
 -- name: HasOpenAlert :one
 SELECT EXISTS (

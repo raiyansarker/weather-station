@@ -108,6 +108,14 @@ func (h *Handler) Handle(c *websocket.Conn) {
 			authenticated = true
 			h.Hub.Register(deviceID, conn)
 			_ = h.Queries.UpdateDeviceLastSeen(context.Background(), deviceID)
+			// A reconnect resolves the outage: leaving "Device offline" open
+			// after the device is back would bury live alerts under dead ones.
+			if _, err := h.Queries.ResolveOpenFleetAlerts(context.Background(), database.ResolveOpenFleetAlertsParams{
+				Title:    "Device offline",
+				DeviceID: pgtype.Text{String: deviceID, Valid: true},
+			}); err != nil {
+				log.Printf("ws: resolve offline alert %s: %v", deviceID, err)
+			}
 			if _, err := h.Queries.InsertFleetAlert(context.Background(), database.InsertFleetAlertParams{
 				DeviceID: pgtype.Text{String: deviceID, Valid: true},
 				Severity: "info",

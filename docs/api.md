@@ -240,7 +240,9 @@ Query errors: `400 {"error":"limit must be between 1 and 500"}`, `400 {"error":"
 | Query | Required | Default | Notes |
 | --- | --- | --- | --- |
 | `limit` | no | `50` | Values outside `1..500` are ignored and the default is used |
+| `offset` | no | `0` | Rows to skip, for pagination; negative values are ignored |
 | `acknowledged` | no | no filter | Only the exact strings `true` or `false` apply a filter; other values are ignored |
+| `severity` | no | no filter | Exact match on `info`, `warning` or `critical`; any other value filters to nothing |
 
 ```json
 {
@@ -255,17 +257,18 @@ Query errors: `400 {"error":"limit must be between 1 and 500"}`, `400 {"error":"
       "acknowledged": false
     }
   ],
-  "open_count": 3
+  "open_count": 3,
+  "total": 12
 }
 ```
 
-`open_count` counts all unacknowledged alerts, independent of the `acknowledged` filter. Ordering is `created_at DESC`. `device_id` is an empty string for fleet-wide alerts.
+`total` counts the rows matching `acknowledged`/`severity`, so a paged client can size its pages; `open_count` counts all unacknowledged alerts regardless of the filters. Ordering is `created_at DESC`, so `limit` + `offset` page newest first. `device_id` is an empty string for fleet-wide alerts.
 
 Alert sources in code:
 
 | Severity | Title | Produced by |
 | --- | --- | --- |
-| `info` | `Device back online` | WebSocket auth success |
+| `info` | `Device back online` | WebSocket auth success; the same auth first acknowledges every open `Device offline` alert for that device, so a reconnect closes its own outage |
 | `warning` | `Weak Wi-Fi signal` | Status frame whose RSSI crosses below `-75` dBm |
 | `critical` | `Device offline` | 60 s sweep for devices with no live session and `last_seen_at` older than 3 minutes |
 

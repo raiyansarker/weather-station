@@ -84,13 +84,31 @@ func (h *Handler) ListAlerts(c *fiber.Ctx) error {
 			params.LimitCount = int32(n)
 		}
 	}
+	if v := c.Query("offset"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n >= 0 {
+			params.OffsetCount = int32(n)
+		}
+	}
 	if v := c.Query("acknowledged"); v == "true" || v == "false" {
 		params.Acknowledged = pgtype.Bool{Bool: v == "true", Valid: true}
+	}
+	if v := c.Query("severity"); v != "" {
+		params.Severity = pgtype.Text{String: v, Valid: true}
 	}
 	alerts, err := h.Queries.ListFleetAlerts(c.Context(), params)
 	if err != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(models.ErrorResponse{
 			Error: "Failed to list alerts",
+			Code:  fiber.StatusInternalServerError,
+		})
+	}
+	total, err := h.Queries.CountFleetAlerts(c.Context(), database.CountFleetAlertsParams{
+		Acknowledged: params.Acknowledged,
+		Severity:     params.Severity,
+	})
+	if err != nil {
+		return c.Status(fiber.StatusInternalServerError).JSON(models.ErrorResponse{
+			Error: "Failed to count alerts",
 			Code:  fiber.StatusInternalServerError,
 		})
 	}
@@ -105,7 +123,7 @@ func (h *Handler) ListAlerts(c *fiber.Ctx) error {
 	for _, a := range alerts {
 		items = append(items, toFleetAlert(a))
 	}
-	return c.JSON(models.FleetAlertList{Items: items, OpenCount: openCount})
+	return c.JSON(models.FleetAlertList{Items: items, OpenCount: openCount, Total: total})
 }
 
 func (h *Handler) AckAlert(c *fiber.Ctx) error {

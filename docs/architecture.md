@@ -77,7 +77,7 @@ Started in `api/main.go`:
 | --- | --- | --- |
 | RTT probe | 15 s | `hub.ReapStale` closes and forgets sessions silent for longer than `hub.StaleAfter` (45 s), then `hub.ProbeRTT` sends an application-level `ping` to every connected device |
 | Offline sweep | 60 s | Creates `critical` / `Device offline` alerts for devices offline longer than 3 minutes, skipping devices that already have an open alert with that title |
-| Retention | 24 h, first run at startup | Deletes `device_logs`, `device_beacons`, `device_pings` older than 30 days |
+| Retention | 24 h, first run at startup | Deletes `device_logs`, `device_beacons`, `device_pings` older than 30 days, acknowledged `fleet_alerts` older than 30 days and open alerts older than 90 days |
 
 Online status is `hub.IsOnline`: a registered session that has sent a frame within `hub.StaleAfter`. A device that loses power without closing the socket — it never sends a FIN — is reported offline after three unanswered probe rounds instead of waiting for TCP to give up.
 

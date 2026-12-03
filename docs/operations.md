@@ -77,7 +77,7 @@ sqlc generate
 
 ## Retention
 
-Runs immediately at startup and then every 24 hours. Deletes rows older than 30 days (`now - 720h`) from `device_logs`, `device_beacons` and `device_pings`, logging counts when non-zero. `weather_readings`, `wifi_readings` and `fleet_alerts` are not pruned.
+Runs immediately at startup and then every 24 hours. Deletes rows older than 30 days (`now - 720h`) from `device_logs`, `device_beacons` and `device_pings`, logging counts when non-zero. `fleet_alerts` is pruned too, on `created_at`: acknowledged rows after 30 days, still-open rows after 90 days. `weather_readings` and `wifi_readings` are not pruned.
 
 ## Health and API docs
 
@@ -140,7 +140,9 @@ Builds regenerate `src/config_generated.h` from `data/config.yaml`; a missing ke
 | --- | --- | --- |
 | API stdout | `Database schemas migrated successfully` | Schema applied |
 | API stdout | `Timescale hypertable setup skipped: ...` | Extension absent or creation failed |
-| API stdout | `retention: deleted N old ...` | Retention removed rows |
+| API stdout | `retention: deleted N old ...` | Retention removed log/beacon/ping rows |
+| API stdout | `retention: deleted N acknowledged alerts` | Alert retention removed resolved or expired alerts |
+| API stdout | `hub: reaped N stale session(s)` | Device sessions stopped answering probes and were closed |
 | API stdout | `ws: insert telemetry <ULID>: ...` | Telemetry write failed for a connected device |
 | API stdout | `ws: insert beacon <ULID>: ...` | Beacon write failed |
 | API stdout | `fleetlog: insert <source>/<level>: ...` | Server-side log write failed |
