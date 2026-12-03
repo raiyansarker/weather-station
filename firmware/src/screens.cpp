@@ -108,14 +108,3 @@ void screensDraw() {
 void screensDrawConnecting() {
     displayShowConnecting(CONFIG_WIFI_SSID, (millis() / 400) % 4);
 }
-
-void screensDrawFatal(const char *line1, const char *line2) {
-    UiPage page = {0};
-    page.title = "CONFIG ERROR";
-    page.layout = UI_LAYOUT_DEFAULT;
-    page.signalBars = -1;
-    setRow(page.rows[0], true, "%s", line1);
-    setRow(page.rows[1], false, "%s", line2);
-    page.rowCount = 2;
-    displayShow(page);
-}

@@ -27,7 +27,6 @@ static void fillConfig(DeviceConfig &cfg) {
 unsigned long lastUpdate = 0;
 bool wasConnected = false;
 DeviceConfig cfg;
-bool cfgOk = false;
 
 void setup() {
     Serial.begin(115200);
@@ -35,7 +34,6 @@ void setup() {
     displayInit();
 
     fillConfig(cfg);
-    cfgOk = true;
     Serial.printf("config: device=%s ws=%s:%u%s\n",
                   cfg.deviceId, cfg.wsHost, cfg.wsPort, cfg.wsPath);
     uplinkBegin(cfg);

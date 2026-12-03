@@ -17,9 +17,9 @@ float sensorsTemperatureC() { return tempC; }
 float sensorsHumidityPct() { return humPct; }
 float sensorsPressureHpa() { return presHpa; }
 
-unsigned long telemetryUptimeSec() { return millis() / 1000; }
-unsigned telemetryFreeHeapKb() { return ESP.getFreeHeap() / 1024; }
-unsigned telemetryHeapSizeKb() { return ESP.getHeapSize() / 1024; }
-unsigned telemetryMinFreeHeapKb() { return ESP.getMinFreeHeap() / 1024; }
-unsigned telemetryCpuMhz() { return getCpuFrequencyMhz(); }
-int telemetryChipTempC() { return (int)temperatureRead(); }
+unsigned long readingsUptimeSec() { return millis() / 1000; }
+unsigned readingsFreeHeapKb() { return ESP.getFreeHeap() / 1024; }
+unsigned readingsHeapSizeKb() { return ESP.getHeapSize() / 1024; }
+unsigned readingsMinFreeHeapKb() { return ESP.getMinFreeHeap() / 1024; }
+unsigned readingsCpuMhz() { return getCpuFrequencyMhz(); }
+int readingsChipTempC() { return (int)temperatureRead(); }
