@@ -1,0 +1,103 @@
+#include <Arduino.h>
+#include <stdarg.h>
+
+#include "screens.h"
+#include "config.h"
+#include "ui.h"
+#include "wifi_link.h"
+#include "sensors.h"
+#include "telemetry.h"
+
+namespace {
+
+// printf-style row filler; text is truncated to the row buffer
+void setRow(UiRow &row, bool emphasis, const char *fmt, ...) {
+    va_list args;
+    va_start(args, fmt);
+    vsnprintf(row.text, sizeof(row.text), fmt, args);
+    va_end(args);
+    row.emphasis = emphasis;
+}
+
+void buildSensors(UiPage &page) {
+    page.title = "SENSORS";
+    page.layout = UI_LAYOUT_SENSORS;
+    page.signalBars = -1;
+    setRow(page.rows[0], true, "%.1f °C", sensorsTemperatureC());
+    setRow(page.rows[1], false, "HUM %.1f %%", sensorsHumidityPct());
+    setRow(page.rows[2], false, "PRS %.1f hPa", sensorsPressureHpa());
+    page.rowCount = 3;
+}
+
+void buildNetwork(UiPage &page) {
+    page.title = "NETWORK";
+    page.layout = UI_LAYOUT_NETWORK;
+    long rssi = wifiRssi();
+    page.signalBars = uiRssiToBars(rssi);
+    setRow(page.rows[0], false, "%s", WIFI_SSID);
+    setRow(page.rows[1], true, "%ld dBm", rssi);
+    setRow(page.rows[2], false, "IP %s", wifiLocalIp().toString().c_str());
+    long ping = wifiPingMs();
+    if (ping >= 0)
+        setRow(page.rows[3], false, "PING %ld ms", ping);
+    else
+        setRow(page.rows[3], false, "PING --");
+    page.rowCount = 4;
+}
+
+void buildDevice(UiPage &page) {
+    page.title = "DEVICE";
+    page.layout = UI_LAYOUT_DEVICE;
+    page.signalBars = -1;
+    unsigned long up = telemetryUptimeSec();
+    setRow(page.rows[0], false, "UP %lud %02lu:%02lu:%02lu",
+           up / 86400, (up % 86400) / 3600, (up % 3600) / 60, up % 60);
+    setRow(page.rows[1], false, "RAM %u/%u KB",
+           telemetryFreeHeapKb(), telemetryHeapSizeKb());
+    setRow(page.rows[2], false, "MIN FREE %u KB", telemetryMinFreeHeapKb());
+    setRow(page.rows[3], false, "CPU %uMHz %dC", telemetryCpuMhz(), telemetryChipTempC());
+    page.rowCount = 4;
+}
+
+struct Screen {
+    const char *title;
+    void (*build)(UiPage &);
+};
+
+// Adding a screen = one entry here.
+const Screen SCREENS[] = {
+    {"SENSORS", buildSensors},
+    {"NETWORK", buildNetwork},
+    {"DEVICE",  buildDevice},
+};
+
+const int SCREEN_COUNT = sizeof(SCREENS) / sizeof(SCREENS[0]);
+
+int currentScreen = 0;
+unsigned long lastSwitch = 0;
+
+}  // namespace
+
+void screensReset() {
+    currentScreen = 0;
+    lastSwitch = millis();
+}
+
+void screensAdvanceIfDue() {
+    if (millis() - lastSwitch < SCREEN_DWELL_MS) return;
+    lastSwitch = millis();
+    currentScreen = (currentScreen + 1) % SCREEN_COUNT;
+}
+
+void screensDraw() {
+    UiPage page = {0};  // zeroed, C style; the builder sets every field
+    const Screen &s = SCREENS[currentScreen];
+    s.build(page);
+    page.index = currentScreen;
+    page.count = SCREEN_COUNT;
+    displayShow(page);
+}
+
+void screensDrawConnecting() {
+    displayShowConnecting(WIFI_SSID, (millis() / 400) % 4);
+}
