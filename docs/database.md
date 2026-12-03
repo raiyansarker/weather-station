@@ -8,10 +8,10 @@ PostgreSQL only. `api/database/database.go` executes the whole schema file on st
 erDiagram
     devices ||--o{ weather_readings : "device_id"
     devices ||--o{ wifi_readings : "device_id"
-    devices ||--o{ device_logs : "device_id"
+    devices |o--o{ device_logs : "device_id"
     devices ||--o{ device_beacons : "device_id"
     devices ||--o{ device_pings : "device_id"
-    devices ||--o{ fleet_alerts : "device_id"
+    devices |o--o{ fleet_alerts : "device_id"
 ```
 
 ## Identity columns
@@ -64,7 +64,7 @@ Telemetry samples from `telemetry` frames.
 | `pressure_hpa` | `double precision` | not null | Pressure |
 | `light_level` | `integer` | not null | Raw light level |
 
-Primary key: `(recorded_at, id)`. There is no index on `device_id` beyond the primary key prefix, so per-device range queries rely on the `recorded_at` prefix.
+Primary key: `(recorded_at, id)`. There is no index on `device_id`, so per-device range queries use the `recorded_at` prefix of the primary key or a scan.
 
 Used by `/weather/live` (`ORDER BY recorded_at DESC LIMIT 1`) and `/weather/history` (`recorded_at >= from AND < to`).
 
@@ -103,7 +103,7 @@ Writers:
 | Writer | `source` | Example |
 | --- | --- | --- |
 | `log` frame handler | frame value, default `device` | `device online` from the firmware after auth |
-| `command_result` handler | `device` | `Command <id> executed successfully` with `fields.command_id` |
+| `command_result` handler | `device` | `Command <id> executed successfully` with `fields.command_id`, `ok`, `error`, and `payload` when the device returned one |
 | `ws` auth failure | `auth` | `WS auth signature verification failed` |
 | admin auth middleware | `auth` | `Admin authentication failed from <ip>` |
 
@@ -127,7 +127,7 @@ Primary key: `(recorded_at, id)`. Indexes: `device_beacons_recorded_at_idx (reco
 
 ## device_pings
 
-Server-measured RTT samples, one per answered server ping.
+Server-measured RTT samples, one per `pong` frame carrying a timestamp.
 
 | Column | Type | Default / constraint | Purpose |
 | --- | --- | --- | --- |
@@ -174,9 +174,10 @@ Deletion is `WHERE recorded_at < cutoff`. Weather readings, Wi-Fi readings and a
 
 There is no migration version table and no separate migration command. On every API start, `ConnectDB`:
 
-1. Runs two idempotent `DO $$ ... $$` blocks that patch older schemas: relax `device_logs.device_id` to nullable, drop `weather_readings`/`devices` if `devices` has no `device_id` column, rename `credential_hash` to `public_key_spki`, and add `location`, the snapshot columns, and `ssid` when missing.
+1. Runs a pre-schema `DO $$ ... $$` block: makes `device_logs.device_id` nullable when it is still `NOT NULL`, and drops `weather_readings` plus `devices` when `devices` has no `device_id` column (pre-ULID schema).
 2. Executes `schema.sql`, whose statements are `CREATE TABLE IF NOT EXISTS` / `CREATE INDEX IF NOT EXISTS`.
-3. Best-effort creates the `weather_readings` hypertable when TimescaleDB is present.
-4. Calls `pool.Reset()` to drop cached prepared statements, which otherwise fail with SQLSTATE `0A000` after DDL. The pool also uses `QueryExecModeSimpleProtocol` for the same reason.
+3. Runs a post-schema `DO $$ ... $$` block that patches older databases: renames `credential_hash` to `public_key_spki`, adds `location`, the snapshot columns, and `ssid` when missing.
+4. Best-effort creates the `weather_readings` hypertable when TimescaleDB is present.
+5. Calls `pool.Reset()` to drop cached prepared statements, which otherwise fail with SQLSTATE `0A000` after DDL. The pool also uses `QueryExecModeSimpleProtocol` for the same reason.
 
 Column additions to an existing database are not automated beyond those `DO` blocks; adding a table is handled by `IF NOT EXISTS`, adding a column to an existing table is not.

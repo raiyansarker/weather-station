@@ -1,13 +1,13 @@
 # Firmware
 
-ESP32 Arduino firmware in `firmware/`. PlatformIO environment `esp32doit-devkit-v1` (`firmware/platformio.ini`): platform `espressif32`, framework `arduino`, upload speed `115200`.
+ESP32 Arduino firmware in `firmware/`. PlatformIO environment `esp32doit-devkit-v1` (`firmware/platformio.ini`): platform `espressif32`, framework `arduino`, upload speed `115200`, build flag `-DARDUINOJSON_USE_LONG_LONG=1`.
 
 Dependencies:
 
 | Dependency | Source |
 | --- | --- |
 | U8g2 | `olikraus/U8g2` |
-| ArduinoJson | `bblanchon/ArduinoJson` |
+| ArduinoJson | `bblanchon/ArduinoJson`, built with `-DARDUINOJSON_USE_LONG_LONG=1` (a millisecond timestamp needs 64 bits) |
 | WebSockets | `links2004/WebSockets` |
 | TweetNaCl | vendored at `firmware/lib/tweetnacl` |
 
@@ -104,7 +104,7 @@ static const bool CONFIG_INTERNAL_ENABLED;
 static const unsigned CONFIG_INTERNAL_INTERVAL_SEC;
 ```
 
-`src/config_generated.h` and `data/` are gitignored. `src/config.h` (I2C pins SDA 22 / SCL 21, display timing constants) is a separate hand-written header, also gitignored; `src/config.example.h` is the tracked template. The generated header contains the Wi-Fi password and the Ed25519 seed in plain text, so both generated files must stay out of version control.
+`src/config_generated.h` and `data/` are gitignored. `src/config.h` (I2C pins SDA 22 / SCL 21, display timing constants) is a separate hand-written header, also gitignored; `src/config.example.h` is the tracked template. The generated header contains the Wi-Fi password and the Ed25519 seed in plain text, so it must stay out of version control.
 
 Runtime effect: `main.cpp` copies every `CONFIG_*` value into a `DeviceConfig` struct once in `setup()`. No YAML parser or filesystem access is linked in.
 
@@ -164,7 +164,7 @@ Display: SH1106 128x64 graphical OLED on I2C (`Wire.begin(22, 21)`) driven by U8
 | Screen | Rows |
 | --- | --- |
 | `SENSORS` | Temperature large, `HUM <n> %`, `PRS <n> hPa` |
-| `NETWORK` | SSID, `PING <n> ms` or `PING waiting` / `PING disconnected`, signal bars |
+| `NETWORK` | SSID, RSSI in dBm large with the signal bars at the right, IP, and `PING <n> ms` / `PING disconnected` / `PING unauthenticated` / `PING measuring` |
 | `DEVICE` | `UP <d> <hh:mm:ss>`, `RAM <free>/<total> KB`, `MIN FREE <n> KB`, `CPU <MHz>MHz <chip temp>C` |
 
 Behaviour:
@@ -173,7 +173,9 @@ Behaviour:
 - Screens rotate every `SCREEN_DWELL_MS = 5000` ms.
 - The visible screen redraws every `DISPLAY_UPDATE_MS = 1000` ms; while Wi-Fi is down the connecting screen redraws every `CONNECTING_UPDATE_MS = 400` ms with animated dots.
 - Signal bars map RSSI to 0–4: `<= -100` → 0, `> -55` → 4, `> -67` → 3, `> -75` → 2, otherwise 1.
-- `PING` displays the last `rtt_ms` received from the server in a `ping` frame, or `waiting` when authenticated without a measurement yet.
+- `PING` is the round trip the server measured, echoed back in the next `ping` frame (`rtt_ms`).
+- The value is aged out after `PING_STALE_MS = 60000` ms, so a stopped probe loop shows `PING measuring` instead of an old number.
+- The bottom row states why there is no number: `PING disconnected` when the WebSocket is closed, `PING unauthenticated` while the auth handshake is pending.
 
 ## Commands handled
 

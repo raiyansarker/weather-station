@@ -44,7 +44,7 @@ Server to device, sent as the first frame. `nonce` is 32 random bytes from `cryp
 {
   "type": "auth",
   "device_id": "hall-1",
-  "signature": "5m2n0r9y8Qd7kF6wB5uT4sR3pO2nM1lK0jI9hG8fE7d6c5b4a3Z2y1X0wV9uT8sR7qP6oN5mL4kJ3iH2gF1eD0cB=="
+  "signature": "CzBVep/E6Q4zWH2ix+wRNluApcrvFDleg6jN8hc8YYar0PUaP2SJrtP4HUJnjLHW+yBFao+02f4jSG2St9wBJg=="
 }
 ```
 
@@ -222,14 +222,14 @@ The device must answer with `command_result`. The API does not track outstanding
 }
 ```
 
-Server behaviour: no reply frame. Writes one `device_logs` row with `source=device` and `fields` `{"command_id": "...", "ok": true|false, "error": "..."}`.
+Server behaviour: no reply frame. Writes one `device_logs` row with `source=device` and `fields` `{"command_id": "...", "ok": true|false, "error": "..."}`; when the frame carries a non-empty `payload`, that JSON is stored under `fields.payload` as well.
 
 | `ok` | Log level | Message |
 | --- | --- | --- |
 | `true` | `info` | `Command <id> executed successfully` |
 | `false` | `error` | `Command <id> failed: <error>` |
 
-The `payload` object is not persisted. If the frame cannot be parsed, the raw JSON is written to the server log only.
+A non-empty `payload` is persisted inside the log entry's `fields`, so a `rtt_ms` or other device output survives for the admin UI. If the frame cannot be parsed, the raw JSON is written to the server log only.
 
 ## ping and pong
 
@@ -258,15 +258,18 @@ Device echo:
 { "type": "pong", "id": "rtt-1764050550000", "ts": 1764050550000 }
 ```
 
-On `pong` from an authenticated session with `ts != 0`, the server:
+On `pong` from an authenticated session, the server:
 
-1. Computes `rtt = now_ms - ts`. Negative values are ignored.
-2. Clamps the value to `math.MaxInt32`.
+1. Times its own probe: the `id` of every sent ping is recorded in the hub, and the pong consumes that entry, so `rtt = now - sent_at`. This is the measurement used in practice, and it does not depend on the device echoing `ts` or on clock sync.
+2. Falls back to `rtt = now_ms - ts` only when the `id` matches no pending probe (for example a device-initiated keepalive). A `pong` with neither a pending probe nor a non-zero `ts` is ignored, and negative values are ignored.
+3. Clamps the value to `math.MaxInt32`.
 3. Stores it in the hub's per-device RTT map.
 4. Writes `devices.rtt_ms`, `devices.status_at = NOW()`, `devices.last_seen_at = NOW()`.
 5. Inserts a `device_pings` row with `latency_ms = rtt`.
 
-The next ping carries the stored value back in `rtt_ms`, so the device can display the server's measurement. The firmware stores it when `0 < rtt_ms < 100000` and renders `PING <n> ms` on its NETWORK screen; it also returns `rtt_ms` in the payload of a `ping` command result. A probe with no pong produces no ping row.
+The next ping carries the stored value back in `rtt_ms`, so the device can display the server's measurement. The firmware stores it when `0 < rtt_ms < 100000`, ages it out after 60 s, and renders `PING <n> ms` (or `PING disconnected` / `PING unauthenticated`) on its NETWORK screen; it also returns `rtt_ms` in the payload of a `ping` command result. A probe with no pong produces no ping row.
+
+Devices must echo `ts` as a 64-bit number. Firmware that stores it in a 32-bit `long` serialises `ts: 0`; the server keeps working because the probe `id` is timed server-side.
 
 Device-initiated keepalive ping (the Go device simulator sends one every 30 seconds):
 

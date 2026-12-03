@@ -52,7 +52,7 @@ Data: `GET /devices` (5 s), `GET /alerts?limit=50` (10 s), `GET /beacons?limit=3
 | Open alerts | `open_count` from the alerts response |
 | Beacon issues | `offline + weak`, where weak is a beacon RSSI at or below the threshold |
 | Temperature chart | 12 hour series for the first 3 devices in the list |
-| Ping latency chart | 30 minute series for every device |
+| Ping latency chart | 30 minute series for every device, one `[timestamp, ms]` point per sample; the window slides every 60 s |
 | Open alerts list | Unacknowledged alerts with an `Ack` action |
 | Recent beacons | Six newest of the 30 fetched beacons, with online/weak/offline status |
 
@@ -73,7 +73,7 @@ Row actions:
 | Reboot | `POST /devices/:id/commands` with `{"name":"reboot"}`; disabled while offline; opens a device log dialog |
 | Remove | Confirmation dialog, then `DELETE /devices/:id` |
 
-Command acknowledgements are polled from the log table, not pushed: after sending, the page calls `GET /logs?device_id=<ULID>&q=<command_id>&limit=5` every 700 ms for up to 10 s and reports `acked`, `failed`, or `no ack after 10 s`. When the device returns a `payload`, the API stores it in the command-result log entry (`fields.payload`), so a ping ack shows `rtt_ms` from `fields.payload.rtt_ms`; other commands show the plain `acked` toast.
+Command acknowledgements are polled from the log table, not pushed: after sending, the page calls `GET /logs?device_id=<ULID>&q=<command_id>&limit=5` every 200 ms for up to 10 s. A single toast reports the outcome: `PING <n> ms · <device>` for a success (the round trip the API measured between writing the command and receiving its result, stored as `fields.command_rtt_ms`), `PING failed · <error> · <device>`, or `PING no ack after 10 s · <device>`. No intermediate "sent / waiting for ack" toast is shown. The device `payload` is stored under `fields.payload`.
 
 ### Add device
 

@@ -192,7 +192,7 @@ Success:
 | `503` | `{"error":"Device offline"}` when the hub has no live session for the ULID |
 | `500` | `{"error":"Failed to send command"}` |
 
-The response does not wait for the device. The device's `command_result` frame later produces a `device_logs` row containing `fields.command_id`, which is how the admin panel correlates acknowledgements.
+The response does not wait for the device. The device's `command_result` frame later produces a `device_logs` row with `fields.command_id`, `fields.ok`, `fields.error`, and `fields.payload` when the device returned one; the admin panel polls that row to correlate acknowledgements.
 
 ## Logs
 
@@ -325,4 +325,4 @@ Returns server-measured RTT samples ordered `recorded_at ASC`:
 ]
 ```
 
-Only pongs to server-initiated pings create rows, so the maximum rate is one sample per device per 15 seconds. Because the list is capped at the oldest `limit` rows after an ascending sort, a `limit` smaller than the number of samples in the window returns the earliest rows, not the latest.
+Rows are created only from `pong` frames that carry a non-zero `ts`. Both device implementations send pongs only in reply to the server's 15 second probe, so in practice there is at most one sample per device per 15 seconds. Because the query sorts ascending and then limits, a `limit` smaller than the number of samples in the window returns the earliest rows, not the latest.

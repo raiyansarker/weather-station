@@ -55,7 +55,7 @@ Startup sequence:
 
 There is no graceful shutdown handler: the process runs until it is killed, and the deferred pool close only runs if `Listen` returns.
 
-A prebuilt `api/api-server` binary (Mach-O arm64) is checked in; running it uses the same config and requires the same working directory for `./docs/swagger.json`.
+A prebuilt `api/api-server` binary (Mach-O arm64) is present in the working tree but gitignored; running it uses the same config and requires the same working directory for `./docs/swagger.json`.
 
 ### Single-instance assumption
 
@@ -109,7 +109,7 @@ npm run dev      # vite --port 3000
 npm run build    # dist/
 ```
 
-Static marketing-style display page with hard-coded sample data (`viewer/src/data/demo.ts`); it makes no API requests, so it has no operational dependency on the API. `vite.config.ts` declares port `5174`, but the `dev` script passes `--port 3000`, which wins.
+Static public display page with hard-coded sample data (`viewer/src/data/demo.ts`); it makes no API requests, so it has no operational dependency on the API. `vite.config.ts` declares port `5174`, but the `dev` script passes `--port 3000`, which wins.
 
 ## Device simulator
 
@@ -122,7 +122,7 @@ go run . -config config.yaml
 
 `-config` defaults to `config.yaml` in the working directory. The file uses the same shape as the firmware config (`device`, `wifi`, `api.websocket_url`, `api.auth.private_key_pkcs8`, `telemetry` groups). The simulator parses YAML at runtime, unlike the firmware. It dials the URL, waits for the challenge, signs it, sends an `auth` frame, then emits telemetry and status on the configured intervals, a keepalive `ping` every 30 seconds, a `device online` log after auth, and handles `ping`, `reboot` and `set_telemetry_interval` commands. It reconnects after 3 seconds when a session ends and exits cleanly on SIGINT.
 
-The checked-in `demo-device/config.yaml` points at `ws://localhost:8000/ws/devices` and uses device ID `hall-1`, so that device must be registered with the matching public key before the simulator can authenticate.
+The `demo-device/config.yaml` in the working tree (gitignored) points at `ws://localhost:8000/ws/devices` and uses device ID `hall-1`, so that device must be registered with the matching public key before the simulator can authenticate.
 
 ## Firmware
 
@@ -144,7 +144,7 @@ Builds regenerate `src/config_generated.h` from `data/config.yaml`; a missing ke
 | API stdout | `ws: insert telemetry <ULID>: ...` | Telemetry write failed for a connected device |
 | API stdout | `ws: insert beacon <ULID>: ...` | Beacon write failed |
 | API stdout | `fleetlog: insert <source>/<level>: ...` | Server-side log write failed |
-| Database | `device_logs` rows with `source = auth` | Failed device or admin authentication |
+| Database | `device_logs` rows with `source = auth` | Device online/disconnecting entries, WS signature failures, admin auth failures |
 | Database | `fleet_alerts` rows | Reconnects, weak RSSI, offline devices |
 
 The API has no metrics endpoint and no structured log format; Fiber's logger middleware prints one line per request and everything else uses `log.Printf`.

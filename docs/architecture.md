@@ -85,9 +85,9 @@ See [operations.md](operations.md) for the retention boundary and [database.md](
 
 What the repository contains:
 
-- API: a Go `main` package in `api/` plus a checked-in build artifact `api/api-server` (Mach-O arm64). It reads `.env` or `ENV_FILE`, applies `api/sql/schema.sql` on startup, then listens on `PORT`.
-- Admin: a static Vite build (`admin/dist` present). It is not served by Fiber; it fetches the API base URL configured in the browser.
-- Viewer: a static Vite build (`viewer/dist` present), no backend dependency.
+- API: a Go `main` package in `api/` plus a prebuilt binary in the working tree, `api/api-server` (Mach-O arm64, gitignored). It reads `.env` or `ENV_FILE`, applies `api/sql/schema.sql` on startup, then listens on `PORT`.
+- Admin: a Vite build in `admin/dist` (present in the working tree, gitignored). It is not served by Fiber; it fetches the API base URL configured in the browser.
+- Viewer: a Vite build in `viewer/dist` (present in the working tree, gitignored), no backend dependency.
 - Firmware: flashed with PlatformIO to `esp32doit-devkit-v1`.
 - Device simulator: a Go program run from `demo-device/`, pointed at any API WebSocket URL by its `config.yaml`.
 
