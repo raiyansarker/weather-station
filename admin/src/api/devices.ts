@@ -63,6 +63,41 @@ export function sendDeviceCommand(deviceId: string, body: SendCommandBody) {
   )
 }
 
+export type CommandAck = {
+  ok: boolean
+  error: string
+  payload: Record<string, unknown> | null
+}
+
+export async function awaitCommandAck(
+  deviceId: string,
+  commandId: string,
+  timeoutMs = 10_000,
+  intervalMs = 700,
+): Promise<CommandAck | null> {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, intervalMs))
+    let res
+    try {
+      res = await listLogs({ device_id: deviceId, q: commandId, limit: 5 })
+    } catch {
+      continue
+    }
+    const hit = res.items.find(
+      (item) => (item.fields?.command_id as string | undefined) === commandId,
+    )
+    if (hit) {
+      return {
+        ok: hit.fields?.ok === true,
+        error: typeof hit.fields?.error === 'string' ? hit.fields.error : '',
+        payload: (hit.fields?.payload as Record<string, unknown> | null) ?? null,
+      }
+    }
+  }
+  return null
+}
+
 export function listLogs(params: ListLogsParams = {}) {
   const q = new URLSearchParams()
   if (params.device_id) q.set('device_id', params.device_id)

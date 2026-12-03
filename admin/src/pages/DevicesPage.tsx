@@ -41,6 +41,7 @@ import {
   useDevicesQuery,
   useSendCommandMutation,
 } from '../api/hooks'
+import { awaitCommandAck } from '../api/devices'
 import type { ApiDevice } from '../api/types'
 import { AddDeviceSheet } from '../components/AddDeviceSheet'
 import { DeviceLogsPanel } from '../components/DeviceLogsPanel'
@@ -107,9 +108,22 @@ export function DevicesPage() {
     const target = menuDevice
     closeMenu()
     try {
-      await commandMutation.mutateAsync({ deviceId: target.id, body: { name } })
-      setToast(`${name} sent · ${target.name}`)
+      const sent = await commandMutation.mutateAsync({ deviceId: target.id, body: { name } })
+      setToast(`${name} sent · waiting for ack · ${target.name}`)
       if (name === 'reboot') setRebootLogsDevice(target)
+      const ack = await awaitCommandAck(target.id, sent.command_id)
+      if (!ack) {
+        setToast(`${name} · no ack after 10 s · ${target.name}`)
+      } else if (!ack.ok) {
+        setToast(`${name} failed · ${ack.error || 'device error'} · ${target.name}`)
+      } else {
+        const rtt = ack.payload?.rtt_ms
+        setToast(
+          typeof rtt === 'number'
+            ? `${name} acked · rtt ${rtt} ms · ${target.name}`
+            : `${name} acked · ${target.name}`,
+        )
+      }
     } catch (err) {
       setToast(err instanceof Error ? err.message : `Failed to send ${name}`)
     }
@@ -407,8 +421,9 @@ export function DevicesPage() {
       />
 
       <Snackbar
+        key={toast}
         open={Boolean(toast)}
-        autoHideDuration={2500}
+        autoHideDuration={4000}
         onClose={() => setToast(null)}
         message={toast}
         anchorOrigin={{ vertical: 'bottom', horizontal: 'center' }}

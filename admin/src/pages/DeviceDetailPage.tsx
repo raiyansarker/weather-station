@@ -25,6 +25,7 @@ import {
   useWeatherHistoryQuery,
   useWifiHistoryQuery,
 } from '../api/hooks'
+import { awaitCommandAck } from '../api/devices'
 import type { ApiWeatherReading } from '../api/types'
 import { ChartPanel } from '../charts/ChartPanel'
 import { RssiChart } from '../charts/RssiChart'
@@ -149,9 +150,18 @@ export function DeviceDetailPage() {
 
   async function runCommand(name: 'ping' | 'reboot') {
     try {
-      await commandMutation.mutateAsync({ deviceId: device.id, body: { name } })
-      setToast(`${name} sent`)
+      const sent = await commandMutation.mutateAsync({ deviceId: device.id, body: { name } })
+      setToast(`${name} sent · waiting for ack`)
       if (name === 'reboot') setRebootLogsOpen(true)
+      const ack = await awaitCommandAck(device.id, sent.command_id)
+      if (!ack) {
+        setToast(`${name} · no ack after 10 s`)
+      } else if (!ack.ok) {
+        setToast(`${name} failed · ${ack.error || 'device error'}`)
+      } else {
+        const rtt = ack.payload?.rtt_ms
+        setToast(typeof rtt === 'number' ? `${name} acked · rtt ${rtt} ms` : `${name} acked`)
+      }
     } catch (err) {
       setToast(err instanceof Error ? err.message : `Failed to send ${name}`)
     }
@@ -405,8 +415,9 @@ export function DeviceDetailPage() {
       />
 
       <Snackbar
+        key={toast}
         open={Boolean(toast)}
-        autoHideDuration={2500}
+        autoHideDuration={4000}
         onClose={() => setToast(null)}
         message={toast}
         anchorOrigin={{ vertical: 'bottom', horizontal: 'center' }}
