@@ -233,7 +233,7 @@ void onWsEvent(WStype_t type, uint8_t *payload, size_t length) {
                 JsonDocument pong;
                 pong["type"] = "pong";
                 if (!(doc["id"].isNull())) pong["id"] = doc["id"];
-                pong["ts"] = doc["ts"] | 0L;
+                pong["ts"] = doc["ts"] | (int64_t)0;
                 sendJson(pong);
             } else if (strcmp(msgType, "command") == 0) {
                 handleCommand(doc["id"] | "", doc["name"] | "", doc["payload"].as<JsonObject>());
