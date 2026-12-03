@@ -273,6 +273,11 @@ func (h *Handler) Handle(c *websocket.Conn) {
 					"ok":         frame.OK,
 					"error":      frame.Error,
 				}
+				// Server-measured round trip for this command, so the admin
+				// panel can show the latency instead of a bare "acked".
+				if rtt, ok := h.Hub.TakeCommandRTT(frame.ID); ok {
+					fields["command_rtt_ms"] = rtt
+				}
 				if len(frame.Payload) > 0 {
 					fields["payload"] = json.RawMessage(frame.Payload)
 				}
@@ -286,15 +291,12 @@ func (h *Handler) Handle(c *websocket.Conn) {
 				continue
 			}
 			var frame PingPongFrame
-			if err := json.Unmarshal(raw, &frame); err != nil || frame.TS == 0 {
+			if err := json.Unmarshal(raw, &frame); err != nil {
 				continue
 			}
-			rtt := time.Now().UnixMilli() - frame.TS
-			if rtt < 0 {
+			rtt, ok := measureRTT(h.Hub, deviceID, frame)
+			if !ok {
 				continue
-			}
-			if rtt > int64(^uint32(0)>>1) {
-				rtt = int64(^uint32(0) >> 1)
 			}
 			h.Hub.SetRTT(deviceID, rtt)
 			_ = h.Queries.UpdateDeviceRTT(context.Background(), database.UpdateDeviceRTTParams{
@@ -312,6 +314,32 @@ func (h *Handler) Handle(c *websocket.Conn) {
 			_ = conn.WriteJSON(ErrorFrame{Type: TypeError, Message: "unknown type"})
 		}
 	}
+}
+
+// measureRTT resolves a pong to a round trip. The server's own probe
+// timing wins: firmware with a 32-bit long cannot hold a millisecond
+// timestamp and echoes ts 0, which must not discard the sample. The
+// echoed ts is only a fallback for peers that do carry it.
+func measureRTT(h *hub.Hub, deviceID string, frame PingPongFrame) (int64, bool) {
+	if rtt, ok := h.TakeProbeRTT(deviceID, frame.ID); ok {
+		return clampRTT(rtt), true
+	}
+	if frame.TS == 0 {
+		return 0, false
+	}
+	rtt := time.Now().UnixMilli() - frame.TS
+	if rtt < 0 {
+		return 0, false
+	}
+	return clampRTT(rtt), true
+}
+
+func clampRTT(rtt int64) int64 {
+	const maxInt32 = int64(^uint32(0) >> 1)
+	if rtt > maxInt32 {
+		return maxInt32
+	}
+	return rtt
 }
 
 func randomNonce() (string, error) {

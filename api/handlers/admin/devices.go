@@ -179,8 +179,8 @@ func (h *Handler) GetWeatherHistory(c *fiber.Ctx) error {
 	}
 
 	readings, err := h.Queries.GetWeatherHistoryByDevice(c.Context(), database.GetWeatherHistoryByDeviceParams{
-		DeviceID:   id,
-		RecordedAt: pgtype.Timestamptz{Time: from, Valid: true},
+		DeviceID:     id,
+		RecordedAt:   pgtype.Timestamptz{Time: from, Valid: true},
 		RecordedAt_2: pgtype.Timestamptz{Time: to, Valid: true},
 	})
 	if err != nil {
@@ -290,7 +290,11 @@ func (h *Handler) SendCommand(c *fiber.Ctx) error {
 		Name:    req.Name,
 		Payload: req.Payload,
 	}
+	// Timed from the moment it is written, so the ack carries a real
+	// round trip and not the browser's polling latency.
+	h.Hub.MarkCommandSent(cmdID)
 	if err := h.Hub.SendJSON(id, frame); err != nil {
+		h.Hub.DropCommand(cmdID)
 		if errors.Is(err, hub.ErrDeviceOffline) {
 			return c.Status(fiber.StatusServiceUnavailable).JSON(models.ErrorResponse{
 				Error: "Device offline",

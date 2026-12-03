@@ -40,13 +40,98 @@ type Hub struct {
 	mu      sync.RWMutex
 	devices map[string]*Conn
 	rtt     map[string]int64
+	probes  map[string]time.Time // deviceID|probe id -> when we sent the ping
+	cmds    map[string]time.Time // command id -> when we sent the command
 }
+
+// probeTTL bounds the pending-probe and pending-command maps: a reply that
+// never arrives must not leak an entry.
+const probeTTL = 5 * time.Minute
 
 func New() *Hub {
 	return &Hub{
 		devices: make(map[string]*Conn),
 		rtt:     make(map[string]int64),
+		probes:  make(map[string]time.Time),
+		cmds:    make(map[string]time.Time),
 	}
+}
+
+// probeKey namespaces a probe id by device: one probe round reuses the id
+// across all devices.
+func probeKey(deviceID, id string) string { return deviceID + "|" + id }
+
+// pruneLocked drops pending entries that are older than probeTTL.
+// The caller must hold h.mu.
+func (h *Hub) pruneLocked(now time.Time) {
+	for k, at := range h.probes {
+		if now.Sub(at) > probeTTL {
+			delete(h.probes, k)
+		}
+	}
+	for k, at := range h.cmds {
+		if now.Sub(at) > probeTTL {
+			delete(h.cmds, k)
+		}
+	}
+}
+
+// RecordProbe remembers when a probe was sent, so the pong can be timed by
+// the server instead of trusting the device's echoed timestamp.
+func (h *Hub) RecordProbe(deviceID, id string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	now := time.Now()
+	h.pruneLocked(now)
+	h.probes[probeKey(deviceID, id)] = now
+}
+
+// DropProbe forgets a probe that could not be written.
+func (h *Hub) DropProbe(deviceID, id string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	delete(h.probes, probeKey(deviceID, id))
+}
+
+// TakeProbeRTT consumes a recorded probe and reports how long its pong took.
+func (h *Hub) TakeProbeRTT(deviceID, id string) (int64, bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	key := probeKey(deviceID, id)
+	at, ok := h.probes[key]
+	if !ok {
+		return 0, false
+	}
+	delete(h.probes, key)
+	return time.Since(at).Milliseconds(), true
+}
+
+// MarkCommandSent remembers when a command was written to a device.
+func (h *Hub) MarkCommandSent(id string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	now := time.Now()
+	h.pruneLocked(now)
+	h.cmds[id] = now
+}
+
+// DropCommand forgets a command that could not be written.
+func (h *Hub) DropCommand(id string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	delete(h.cmds, id)
+}
+
+// TakeCommandRTT consumes a recorded command and reports its round trip.
+func (h *Hub) TakeCommandRTT(id string) (int64, bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	at, ok := h.cmds[id]
+	if !ok {
+		return 0, false
+	}
+	delete(h.cmds, id)
+	return time.Since(at).Milliseconds(), true
 }
 
 // Register binds an authenticated connection to a device ID.
@@ -135,7 +220,9 @@ func (h *Hub) BroadcastJSON(v any) {
 }
 
 // ProbeRTT sends an application-level ping to every connected device.
-// Devices echo the same ts on pong; the WS handler measures RTT and upserts rtt_ms.
+// Each probe is recorded here, so the pong is timed by the server: the
+// measurement does not depend on the device echoing ts (a millisecond
+// timestamp does not fit in a firmware's 32-bit long) or on clock sync.
 func (h *Hub) ProbeRTT() {
 	ts := time.Now().UnixMilli()
 	id := fmt.Sprintf("rtt-%d", ts)
@@ -158,7 +245,10 @@ func (h *Hub) ProbeRTT() {
 		if err != nil {
 			continue
 		}
-		_ = c.WriteMessage(websocket.TextMessage, data)
+		h.RecordProbe(c.DeviceID, id)
+		if err := c.WriteMessage(websocket.TextMessage, data); err != nil {
+			h.DropProbe(c.DeviceID, id)
+		}
 	}
 }
 
