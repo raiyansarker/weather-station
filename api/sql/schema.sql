@@ -55,3 +55,52 @@ CREATE TABLE IF NOT EXISTS device_logs (
 
 CREATE INDEX IF NOT EXISTS device_logs_device_id_recorded_at_idx
     ON device_logs (device_id, recorded_at DESC);
+
+-- Historical beacon snapshots (appended on each device status frame).
+CREATE TABLE IF NOT EXISTS device_beacons (
+    recorded_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    id UUID NOT NULL DEFAULT gen_random_uuid(),
+    device_id VARCHAR(26) NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+    wifi_rssi_dbm INTEGER,
+    free_heap_kb INTEGER,
+    uptime_sec INTEGER,
+    firmware TEXT,
+    ip TEXT,
+    ssid TEXT,
+    PRIMARY KEY (recorded_at, id)
+);
+
+CREATE INDEX IF NOT EXISTS device_beacons_recorded_at_idx
+    ON device_beacons (recorded_at DESC);
+
+CREATE INDEX IF NOT EXISTS device_beacons_device_id_recorded_at_idx
+    ON device_beacons (device_id, recorded_at DESC);
+
+-- Application-level RTT probe samples (appended on each device pong).
+CREATE TABLE IF NOT EXISTS device_pings (
+    recorded_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    id UUID NOT NULL DEFAULT gen_random_uuid(),
+    device_id VARCHAR(26) NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+    latency_ms INTEGER NOT NULL,
+    PRIMARY KEY (recorded_at, id)
+);
+
+CREATE INDEX IF NOT EXISTS device_pings_recorded_at_idx
+    ON device_pings (recorded_at DESC);
+
+-- Fleet events surfaced on the dashboard; acknowledged by an admin action.
+CREATE TABLE IF NOT EXISTS fleet_alerts (
+    id UUID NOT NULL DEFAULT gen_random_uuid(),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    device_id VARCHAR(26) REFERENCES devices(id) ON DELETE CASCADE,
+    severity TEXT NOT NULL,
+    title TEXT NOT NULL,
+    detail TEXT NOT NULL DEFAULT '',
+    acknowledged BOOLEAN NOT NULL DEFAULT FALSE
+);
+
+CREATE INDEX IF NOT EXISTS fleet_alerts_created_at_idx
+    ON fleet_alerts (created_at DESC);
+
+CREATE INDEX IF NOT EXISTS fleet_alerts_open_idx
+    ON fleet_alerts (acknowledged, created_at DESC);

@@ -80,6 +80,10 @@ func main() {
 	adminGroup.Get("/devices/:id/wifi/history", adminHandler.GetWifiHistory)
 	adminGroup.Post("/devices/:id/commands", adminHandler.SendCommand)
 	adminGroup.Get("/logs", adminHandler.ListLogs)
+	adminGroup.Get("/alerts", adminHandler.ListAlerts)
+	adminGroup.Post("/alerts/:id/ack", adminHandler.AckAlert)
+	adminGroup.Get("/beacons", adminHandler.ListBeacons)
+	adminGroup.Get("/pings", adminHandler.ListPings)
 
 	// App-level RTT (WS ping/pong), not ICMP — upserts devices.rtt_ms.
 	go func() {
@@ -87,6 +91,15 @@ func main() {
 		defer t.Stop()
 		for range t.C {
 			deviceHub.ProbeRTT()
+		}
+	}()
+
+	// Raise offline alerts for devices that stopped checking in.
+	go func() {
+		t := time.NewTicker(60 * time.Second)
+		defer t.Stop()
+		for range t.C {
+			adminHandler.SweepOfflineAlerts(3 * time.Minute)
 		}
 	}()
 

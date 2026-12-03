@@ -99,3 +99,54 @@ WHERE (sqlc.narg('device_id')::text IS NULL OR device_id = sqlc.narg('device_id'
   AND (sqlc.narg('q')::text IS NULL OR message ILIKE '%' || sqlc.narg('q') || '%')
 ORDER BY recorded_at DESC
 LIMIT sqlc.arg('limit_count') OFFSET sqlc.arg('offset_count');
+
+-- name: InsertDeviceBeacon :one
+INSERT INTO device_beacons (
+    device_id, wifi_rssi_dbm, free_heap_kb, uptime_sec, firmware, ip, ssid
+) VALUES (
+    $1, $2, $3, $4, $5, $6, $7
+) RETURNING *;
+
+-- name: ListRecentBeacons :many
+SELECT * FROM device_beacons
+WHERE (sqlc.narg('device_id')::text IS NULL OR device_id = sqlc.narg('device_id'))
+  AND (sqlc.narg('from_time')::timestamptz IS NULL OR recorded_at >= sqlc.narg('from_time'))
+ORDER BY recorded_at DESC
+LIMIT sqlc.arg('limit_count');
+
+-- name: InsertDevicePing :one
+INSERT INTO device_pings (device_id, latency_ms)
+VALUES ($1, $2)
+RETURNING *;
+
+-- name: ListRecentPings :many
+SELECT * FROM device_pings
+WHERE (sqlc.narg('device_id')::text IS NULL OR device_id = sqlc.narg('device_id'))
+  AND (sqlc.narg('from_time')::timestamptz IS NULL OR recorded_at >= sqlc.narg('from_time'))
+ORDER BY recorded_at ASC
+LIMIT sqlc.arg('limit_count');
+
+-- name: InsertFleetAlert :one
+INSERT INTO fleet_alerts (device_id, severity, title, detail)
+VALUES (sqlc.narg('device_id')::text, sqlc.arg('severity'), sqlc.arg('title'), sqlc.arg('detail'))
+RETURNING *;
+
+-- name: ListFleetAlerts :many
+SELECT * FROM fleet_alerts
+WHERE (sqlc.narg('acknowledged')::boolean IS NULL OR acknowledged = sqlc.narg('acknowledged'))
+ORDER BY created_at DESC
+LIMIT sqlc.arg('limit_count');
+
+-- name: CountOpenFleetAlerts :one
+SELECT count(*)::bigint FROM fleet_alerts WHERE acknowledged = FALSE;
+
+-- name: AcknowledgeFleetAlert :exec
+UPDATE fleet_alerts SET acknowledged = TRUE WHERE id = $1;
+
+-- name: HasOpenAlert :one
+SELECT EXISTS (
+    SELECT 1 FROM fleet_alerts
+    WHERE device_id = sqlc.narg('device_id')::text
+      AND acknowledged = FALSE
+      AND title = sqlc.arg('title')
+);

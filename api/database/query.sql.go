@@ -11,6 +11,15 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const acknowledgeFleetAlert = `-- name: AcknowledgeFleetAlert :exec
+UPDATE fleet_alerts SET acknowledged = TRUE WHERE id = $1
+`
+
+func (q *Queries) AcknowledgeFleetAlert(ctx context.Context, id pgtype.UUID) error {
+	_, err := q.db.Exec(ctx, acknowledgeFleetAlert, id)
+	return err
+}
+
 const countDeviceLogs = `-- name: CountDeviceLogs :one
 SELECT count(*)::bigint
 FROM device_logs
@@ -34,6 +43,17 @@ func (q *Queries) CountDeviceLogs(ctx context.Context, arg CountDeviceLogsParams
 		arg.Source,
 		arg.Q,
 	)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const countOpenFleetAlerts = `-- name: CountOpenFleetAlerts :one
+SELECT count(*)::bigint FROM fleet_alerts WHERE acknowledged = FALSE
+`
+
+func (q *Queries) CountOpenFleetAlerts(ctx context.Context) (int64, error) {
+	row := q.db.QueryRow(ctx, countOpenFleetAlerts)
 	var column_1 int64
 	err := row.Scan(&column_1)
 	return column_1, err
@@ -270,6 +290,70 @@ func (q *Queries) GetWifiHistoryByDevice(ctx context.Context, arg GetWifiHistory
 	return items, nil
 }
 
+const hasOpenAlert = `-- name: HasOpenAlert :one
+SELECT EXISTS (
+    SELECT 1 FROM fleet_alerts
+    WHERE device_id = $1::text
+      AND acknowledged = FALSE
+      AND title = $2
+)
+`
+
+type HasOpenAlertParams struct {
+	DeviceID pgtype.Text `json:"device_id"`
+	Title    string      `json:"title"`
+}
+
+func (q *Queries) HasOpenAlert(ctx context.Context, arg HasOpenAlertParams) (bool, error) {
+	row := q.db.QueryRow(ctx, hasOpenAlert, arg.DeviceID, arg.Title)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
+const insertDeviceBeacon = `-- name: InsertDeviceBeacon :one
+INSERT INTO device_beacons (
+    device_id, wifi_rssi_dbm, free_heap_kb, uptime_sec, firmware, ip, ssid
+) VALUES (
+    $1, $2, $3, $4, $5, $6, $7
+) RETURNING recorded_at, id, device_id, wifi_rssi_dbm, free_heap_kb, uptime_sec, firmware, ip, ssid
+`
+
+type InsertDeviceBeaconParams struct {
+	DeviceID    string      `json:"device_id"`
+	WifiRssiDbm pgtype.Int4 `json:"wifi_rssi_dbm"`
+	FreeHeapKb  pgtype.Int4 `json:"free_heap_kb"`
+	UptimeSec   pgtype.Int4 `json:"uptime_sec"`
+	Firmware    pgtype.Text `json:"firmware"`
+	Ip          pgtype.Text `json:"ip"`
+	Ssid        pgtype.Text `json:"ssid"`
+}
+
+func (q *Queries) InsertDeviceBeacon(ctx context.Context, arg InsertDeviceBeaconParams) (DeviceBeacon, error) {
+	row := q.db.QueryRow(ctx, insertDeviceBeacon,
+		arg.DeviceID,
+		arg.WifiRssiDbm,
+		arg.FreeHeapKb,
+		arg.UptimeSec,
+		arg.Firmware,
+		arg.Ip,
+		arg.Ssid,
+	)
+	var i DeviceBeacon
+	err := row.Scan(
+		&i.RecordedAt,
+		&i.ID,
+		&i.DeviceID,
+		&i.WifiRssiDbm,
+		&i.FreeHeapKb,
+		&i.UptimeSec,
+		&i.Firmware,
+		&i.Ip,
+		&i.Ssid,
+	)
+	return i, err
+}
+
 const insertDeviceLog = `-- name: InsertDeviceLog :one
 INSERT INTO device_logs (
     recorded_at, device_id, level, source, message, fields
@@ -305,6 +389,62 @@ func (q *Queries) InsertDeviceLog(ctx context.Context, arg InsertDeviceLogParams
 		&i.Source,
 		&i.Message,
 		&i.Fields,
+	)
+	return i, err
+}
+
+const insertDevicePing = `-- name: InsertDevicePing :one
+INSERT INTO device_pings (device_id, latency_ms)
+VALUES ($1, $2)
+RETURNING recorded_at, id, device_id, latency_ms
+`
+
+type InsertDevicePingParams struct {
+	DeviceID  string `json:"device_id"`
+	LatencyMs int32  `json:"latency_ms"`
+}
+
+func (q *Queries) InsertDevicePing(ctx context.Context, arg InsertDevicePingParams) (DevicePing, error) {
+	row := q.db.QueryRow(ctx, insertDevicePing, arg.DeviceID, arg.LatencyMs)
+	var i DevicePing
+	err := row.Scan(
+		&i.RecordedAt,
+		&i.ID,
+		&i.DeviceID,
+		&i.LatencyMs,
+	)
+	return i, err
+}
+
+const insertFleetAlert = `-- name: InsertFleetAlert :one
+INSERT INTO fleet_alerts (device_id, severity, title, detail)
+VALUES ($1::text, $2, $3, $4)
+RETURNING id, created_at, device_id, severity, title, detail, acknowledged
+`
+
+type InsertFleetAlertParams struct {
+	DeviceID pgtype.Text `json:"device_id"`
+	Severity string      `json:"severity"`
+	Title    string      `json:"title"`
+	Detail   string      `json:"detail"`
+}
+
+func (q *Queries) InsertFleetAlert(ctx context.Context, arg InsertFleetAlertParams) (FleetAlert, error) {
+	row := q.db.QueryRow(ctx, insertFleetAlert,
+		arg.DeviceID,
+		arg.Severity,
+		arg.Title,
+		arg.Detail,
+	)
+	var i FleetAlert
+	err := row.Scan(
+		&i.ID,
+		&i.CreatedAt,
+		&i.DeviceID,
+		&i.Severity,
+		&i.Title,
+		&i.Detail,
+		&i.Acknowledged,
 	)
 	return i, err
 }
@@ -464,6 +604,129 @@ func (q *Queries) ListDevices(ctx context.Context) ([]Device, error) {
 			&i.Ip,
 			&i.Ssid,
 			&i.StatusAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listFleetAlerts = `-- name: ListFleetAlerts :many
+SELECT id, created_at, device_id, severity, title, detail, acknowledged FROM fleet_alerts
+WHERE ($1::boolean IS NULL OR acknowledged = $1)
+ORDER BY created_at DESC
+LIMIT $2
+`
+
+type ListFleetAlertsParams struct {
+	Acknowledged pgtype.Bool `json:"acknowledged"`
+	LimitCount   int32       `json:"limit_count"`
+}
+
+func (q *Queries) ListFleetAlerts(ctx context.Context, arg ListFleetAlertsParams) ([]FleetAlert, error) {
+	rows, err := q.db.Query(ctx, listFleetAlerts, arg.Acknowledged, arg.LimitCount)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []FleetAlert
+	for rows.Next() {
+		var i FleetAlert
+		if err := rows.Scan(
+			&i.ID,
+			&i.CreatedAt,
+			&i.DeviceID,
+			&i.Severity,
+			&i.Title,
+			&i.Detail,
+			&i.Acknowledged,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listRecentBeacons = `-- name: ListRecentBeacons :many
+SELECT recorded_at, id, device_id, wifi_rssi_dbm, free_heap_kb, uptime_sec, firmware, ip, ssid FROM device_beacons
+WHERE ($1::text IS NULL OR device_id = $1)
+  AND ($2::timestamptz IS NULL OR recorded_at >= $2)
+ORDER BY recorded_at DESC
+LIMIT $3
+`
+
+type ListRecentBeaconsParams struct {
+	DeviceID   pgtype.Text        `json:"device_id"`
+	FromTime   pgtype.Timestamptz `json:"from_time"`
+	LimitCount int32              `json:"limit_count"`
+}
+
+func (q *Queries) ListRecentBeacons(ctx context.Context, arg ListRecentBeaconsParams) ([]DeviceBeacon, error) {
+	rows, err := q.db.Query(ctx, listRecentBeacons, arg.DeviceID, arg.FromTime, arg.LimitCount)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []DeviceBeacon
+	for rows.Next() {
+		var i DeviceBeacon
+		if err := rows.Scan(
+			&i.RecordedAt,
+			&i.ID,
+			&i.DeviceID,
+			&i.WifiRssiDbm,
+			&i.FreeHeapKb,
+			&i.UptimeSec,
+			&i.Firmware,
+			&i.Ip,
+			&i.Ssid,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listRecentPings = `-- name: ListRecentPings :many
+SELECT recorded_at, id, device_id, latency_ms FROM device_pings
+WHERE ($1::text IS NULL OR device_id = $1)
+  AND ($2::timestamptz IS NULL OR recorded_at >= $2)
+ORDER BY recorded_at ASC
+LIMIT $3
+`
+
+type ListRecentPingsParams struct {
+	DeviceID   pgtype.Text        `json:"device_id"`
+	FromTime   pgtype.Timestamptz `json:"from_time"`
+	LimitCount int32              `json:"limit_count"`
+}
+
+func (q *Queries) ListRecentPings(ctx context.Context, arg ListRecentPingsParams) ([]DevicePing, error) {
+	rows, err := q.db.Query(ctx, listRecentPings, arg.DeviceID, arg.FromTime, arg.LimitCount)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []DevicePing
+	for rows.Next() {
+		var i DevicePing
+		if err := rows.Scan(
+			&i.RecordedAt,
+			&i.ID,
+			&i.DeviceID,
+			&i.LatencyMs,
 		); err != nil {
 			return nil, err
 		}

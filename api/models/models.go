@@ -83,3 +83,41 @@ type ErrorResponse struct {
 	Error string `json:"error" example:"Invalid request"`
 	Code  int    `json:"code" example:"400"`
 }
+
+// FleetAlert is a dashboard alert event; admins acknowledge via the API.
+type FleetAlert struct {
+	ID           string     `json:"id"`
+	CreatedAt    time.Time  `json:"created_at"`
+	DeviceID     string     `json:"device_id"`
+	Severity     string     `json:"severity" example:"warning"`
+	Title        string     `json:"title"`
+	Detail       string     `json:"detail"`
+	Acknowledged bool       `json:"acknowledged"`
+}
+
+// FleetAlertList bundles alerts with the current open count.
+type FleetAlertList struct {
+	Items     []FleetAlert `json:"items"`
+	OpenCount int64        `json:"open_count"`
+}
+
+// DeviceBeacon is a historical device status snapshot.
+type DeviceBeacon struct {
+	ID          string     `json:"id"`
+	DeviceID    string     `json:"device_id"`
+	RecordedAt  time.Time  `json:"recorded_at"`
+	WifiRssiDbm *int       `json:"wifi_rssi_dbm,omitempty"`
+	FreeHeapKb  *int       `json:"free_heap_kb,omitempty"`
+	UptimeSec   *int       `json:"uptime_sec,omitempty"`
+	Firmware    *string    `json:"firmware,omitempty"`
+	IP          *string    `json:"ip,omitempty"`
+	SSID        *string    `json:"ssid,omitempty"`
+}
+
+// DevicePing is one application-level RTT probe sample.
+type DevicePing struct {
+	ID         string    `json:"id"`
+	DeviceID   string    `json:"device_id"`
+	RecordedAt time.Time `json:"recorded_at"`
+	LatencyMs  int       `json:"latency_ms"`
+}

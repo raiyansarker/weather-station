@@ -27,6 +27,18 @@ type Device struct {
 	StatusAt      pgtype.Timestamptz `json:"status_at"`
 }
 
+type DeviceBeacon struct {
+	RecordedAt  pgtype.Timestamptz `json:"recorded_at"`
+	ID          pgtype.UUID        `json:"id"`
+	DeviceID    string             `json:"device_id"`
+	WifiRssiDbm pgtype.Int4        `json:"wifi_rssi_dbm"`
+	FreeHeapKb  pgtype.Int4        `json:"free_heap_kb"`
+	UptimeSec   pgtype.Int4        `json:"uptime_sec"`
+	Firmware    pgtype.Text        `json:"firmware"`
+	Ip          pgtype.Text        `json:"ip"`
+	Ssid        pgtype.Text        `json:"ssid"`
+}
+
 type DeviceLog struct {
 	ID         pgtype.UUID        `json:"id"`
 	RecordedAt pgtype.Timestamptz `json:"recorded_at"`
@@ -35,6 +47,23 @@ type DeviceLog struct {
 	Source     string             `json:"source"`
 	Message    string             `json:"message"`
 	Fields     []byte             `json:"fields"`
+}
+
+type DevicePing struct {
+	RecordedAt pgtype.Timestamptz `json:"recorded_at"`
+	ID         pgtype.UUID        `json:"id"`
+	DeviceID   string             `json:"device_id"`
+	LatencyMs  int32              `json:"latency_ms"`
+}
+
+type FleetAlert struct {
+	ID           pgtype.UUID        `json:"id"`
+	CreatedAt    pgtype.Timestamptz `json:"created_at"`
+	DeviceID     pgtype.Text        `json:"device_id"`
+	Severity     string             `json:"severity"`
+	Title        string             `json:"title"`
+	Detail       string             `json:"detail"`
+	Acknowledged bool               `json:"acknowledged"`
 }
 
 type WeatherReading struct {

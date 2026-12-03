@@ -79,3 +79,37 @@ export type ApiDeviceLogList = {
   items: ApiDeviceLog[]
   total: number
 }
+
+export type ApiFleetAlert = {
+  id: string
+  created_at: string
+  device_id: string
+  severity: 'info' | 'warning' | 'critical' | string
+  title: string
+  detail: string
+  acknowledged: boolean
+}
+
+export type ApiFleetAlertList = {
+  items: ApiFleetAlert[]
+  open_count: number
+}
+
+export type ApiDeviceBeacon = {
+  id: string
+  device_id: string
+  recorded_at: string
+  wifi_rssi_dbm?: number | null
+  free_heap_kb?: number | null
+  uptime_sec?: number | null
+  firmware?: string | null
+  ip?: string | null
+  ssid?: string | null
+}
+
+export type ApiDevicePing = {
+  id: string
+  device_id: string
+  recorded_at: string
+  latency_ms: number
+}

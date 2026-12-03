@@ -1,7 +1,10 @@
 import { apiFetch } from './client'
 import type {
   ApiDevice,
+  ApiDeviceBeacon,
   ApiDeviceLogList,
+  ApiDevicePing,
+  ApiFleetAlertList,
   ApiWeatherReading,
   ApiWifiReading,
   CreateDeviceBody,
@@ -70,4 +73,26 @@ export function listLogs(params: ListLogsParams = {}) {
   if (params.offset != null) q.set('offset', String(params.offset))
   const qs = q.toString()
   return apiFetch<ApiDeviceLogList>(`/api/v1/admin/logs${qs ? `?${qs}` : ''}`)
+}
+
+export function listAlerts(acknowledged?: boolean, limit = 50) {
+  const q = new URLSearchParams({ limit: String(limit) })
+  if (acknowledged != null) q.set('acknowledged', String(acknowledged))
+  return apiFetch<ApiFleetAlertList>(`/api/v1/admin/alerts?${q}`)
+}
+
+export function ackAlert(id: string) {
+  return apiFetch<void>(`/api/v1/admin/alerts/${encodeURIComponent(id)}/ack`, {
+    method: 'POST',
+  })
+}
+
+export function listBeacons(limit = 30) {
+  return apiFetch<ApiDeviceBeacon[]>(`/api/v1/admin/beacons?limit=${limit}`)
+}
+
+export function listPings(from?: string, limit = 500) {
+  const q = new URLSearchParams({ limit: String(limit) })
+  if (from) q.set('from', from)
+  return apiFetch<ApiDevicePing[]>(`/api/v1/admin/pings?${q}`)
 }

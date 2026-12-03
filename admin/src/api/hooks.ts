@@ -7,14 +7,18 @@ import {
 
 import { ApiError } from './client'
 import {
+  ackAlert,
   createDevice,
+  listAlerts,
   deleteDevice,
   getDevice,
   getLiveWeather,
   getWeatherHistory,
   getWifiHistory,
+  listBeacons,
   listDevices,
   listLogs,
+  listPings,
   sendDeviceCommand,
 } from './devices'
 import type { ApiWeatherReading, CreateDeviceBody, ListLogsParams, SendCommandBody } from './types'
@@ -140,5 +144,56 @@ export function useSendCommandMutation() {
   return useMutation({
     mutationFn: ({ deviceId, body }: { deviceId: string; body: SendCommandBody }) =>
       sendDeviceCommand(deviceId, body),
+  })
+}
+
+export const alertKeys = {
+  all: ['alerts'] as const,
+  list: (acknowledged?: boolean) => [...alertKeys.all, 'list', acknowledged ?? 'any'] as const,
+}
+
+export function useAlertsQuery(acknowledged?: boolean, limit = 50) {
+  return useQuery({
+    queryKey: alertKeys.list(acknowledged),
+    queryFn: () => listAlerts(acknowledged, limit),
+    refetchInterval: REFRESH_LOGS_MS,
+  })
+}
+
+export function useAckAlertMutation() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (id: string) => ackAlert(id),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: alertKeys.all })
+    },
+  })
+}
+
+export const beaconKeys = {
+  all: ['beacons'] as const,
+  recent: (limit: number) => [...beaconKeys.all, 'recent', limit] as const,
+}
+
+export function useBeaconsQuery(limit = 30) {
+  return useQuery({
+    queryKey: beaconKeys.recent(limit),
+    queryFn: () => listBeacons(limit),
+    refetchInterval: REFRESH_DEVICES_MS,
+  })
+}
+
+export const pingKeys = {
+  all: ['pings'] as const,
+  recent: (from: string) => [...pingKeys.all, 'recent', from] as const,
+}
+
+export function usePingsQuery(from: string, enabled = true) {
+  return useQuery({
+    queryKey: pingKeys.recent(from),
+    queryFn: () => listPings(from),
+    enabled,
+    refetchInterval: REFRESH_LIVE_MS,
+    staleTime: REFRESH_LIVE_MS,
   })
 }

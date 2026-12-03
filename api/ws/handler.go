@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"log"
 	"time"
 
@@ -15,6 +16,8 @@ import (
 )
 
 const challengeTTL = 60 * time.Second
+
+const weakRssiThresholdDbm = -75
 
 // Handler serves the device WebSocket protocol.
 type Handler struct {
@@ -98,6 +101,14 @@ func (h *Handler) Handle(c *websocket.Conn) {
 			authenticated = true
 			h.Hub.Register(deviceID, conn)
 			_ = h.Queries.UpdateDeviceLastSeen(context.Background(), deviceID)
+			if _, err := h.Queries.InsertFleetAlert(context.Background(), database.InsertFleetAlertParams{
+				DeviceID: pgtype.Text{String: deviceID, Valid: true},
+				Severity: "info",
+				Title:    "Device back online",
+				Detail:   fmt.Sprintf("%s reconnected and authenticated.", device.Name),
+			}); err != nil {
+				log.Printf("ws: insert online alert %s: %v", deviceID, err)
+			}
 
 		case TypeTelemetry:
 			if !authenticated {
@@ -176,6 +187,7 @@ func (h *Handler) Handle(c *websocket.Conn) {
 				_ = conn.WriteJSON(ErrorFrame{Type: TypeError, Message: "invalid status frame"})
 				continue
 			}
+			prev, prevErr := h.Queries.GetDeviceByID(context.Background(), deviceID)
 			params := database.UpdateDeviceStatusParams{ID: deviceID}
 			if frame.WifiRssiDbm != nil {
 				params.WifiRssiDbm = pgtype.Int4{Int32: int32(*frame.WifiRssiDbm), Valid: true}
@@ -199,6 +211,28 @@ func (h *Handler) Handle(c *websocket.Conn) {
 				log.Printf("ws: update status %s: %v", deviceID, err)
 				_ = conn.WriteJSON(ErrorFrame{Type: TypeError, Message: "failed to save status"})
 				continue
+			}
+			if _, err := h.Queries.InsertDeviceBeacon(context.Background(), database.InsertDeviceBeaconParams{
+				DeviceID:    deviceID,
+				WifiRssiDbm: params.WifiRssiDbm,
+				FreeHeapKb:  params.FreeHeapKb,
+				UptimeSec:   params.UptimeSec,
+				Firmware:    params.Firmware,
+				Ip:          params.Ip,
+				Ssid:        params.Ssid,
+			}); err != nil {
+				log.Printf("ws: insert beacon %s: %v", deviceID, err)
+			}
+			if frame.WifiRssiDbm != nil && *frame.WifiRssiDbm < weakRssiThresholdDbm &&
+				!(prevErr == nil && prev.WifiRssiDbm.Valid && prev.WifiRssiDbm.Int32 < int32(weakRssiThresholdDbm)) {
+				if _, err := h.Queries.InsertFleetAlert(context.Background(), database.InsertFleetAlertParams{
+					DeviceID: pgtype.Text{String: deviceID, Valid: true},
+					Severity: "warning",
+					Title:    "Weak Wi-Fi signal",
+					Detail:   fmt.Sprintf("RSSI %d dBm reported (threshold %d dBm).", *frame.WifiRssiDbm, weakRssiThresholdDbm),
+				}); err != nil {
+					log.Printf("ws: insert weak rssi alert %s: %v", deviceID, err)
+				}
 			}
 			// Append RSSI sample for historical chart (snapshot still upserts on devices).
 			if frame.WifiRssiDbm != nil {
@@ -242,6 +276,12 @@ func (h *Handler) Handle(c *websocket.Conn) {
 				ID:    deviceID,
 				RttMs: pgtype.Int4{Int32: int32(rtt), Valid: true},
 			})
+			if _, err := h.Queries.InsertDevicePing(context.Background(), database.InsertDevicePingParams{
+				DeviceID:  deviceID,
+				LatencyMs: int32(rtt),
+			}); err != nil {
+				log.Printf("ws: insert ping sample %s: %v", deviceID, err)
+			}
 
 		default:
 			_ = conn.WriteJSON(ErrorFrame{Type: TypeError, Message: "unknown type"})

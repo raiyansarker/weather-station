@@ -14,31 +14,36 @@ import TableCell from '@mui/material/TableCell'
 import TableHead from '@mui/material/TableHead'
 import TableRow from '@mui/material/TableRow'
 import Typography from '@mui/material/Typography'
+import CellTowerIcon from '@mui/icons-material/CellTower'
 import DevicesIcon from '@mui/icons-material/Devices'
 import NetworkCheckIcon from '@mui/icons-material/NetworkCheck'
-import SignalWifi2BarLockIcon from '@mui/icons-material/SignalWifi2BarLock'
-import ErrorOutlineIcon from '@mui/icons-material/ErrorOutline'
+import NotificationImportantIcon from '@mui/icons-material/NotificationImportant'
 import { useQueries } from '@tanstack/react-query'
 import { Link as RouterLink } from 'react-router-dom'
 
-import { getWeatherHistory, getWifiHistory } from '../api/devices'
+import { getWeatherHistory } from '../api/devices'
 import {
   deviceKeys,
   REFRESH_HISTORY_MS,
+  useAckAlertMutation,
+  useAlertsQuery,
+  useBeaconsQuery,
   useDevicesQuery,
-  useLogsQuery,
+  usePingsQuery,
 } from '../api/hooks'
 import type { ApiDevice } from '../api/types'
 import { ChartPanel } from '../charts/ChartPanel'
-import { RssiHistoryChart } from '../charts/RssiHistoryChart'
+import { PingLatencyChart } from '../charts/PingLatencyChart'
 import { TemperatureChart } from '../charts/TemperatureChart'
-import { LogLevelChip } from '../components/LogLevelChip'
-import { formatTime } from '../data/demo'
-import type { LogLevel } from '../data/logs'
+import { AlertSeverityChip } from '../components/AlertSeverityChip'
+import { BeaconStatusChip } from '../components/BeaconStatusChip'
+import { formatBeaconUptime, formatTime } from '../data/demo'
+import type { BeaconStatus, PingSample } from '../data/demo'
 import { useFleet } from '../fleet/FleetContext'
 
 const CHART_DEVICE_COUNT = 3
 const CHART_RANGE_MS = 12 * 60 * 60 * 1000
+const PING_RANGE_MS = 30 * 60 * 1000
 
 function StatCard({
   title,
@@ -84,10 +89,30 @@ function ChartLoading({ height }: { height: number }) {
 export function DashboardPage() {
   const { settings } = useFleet()
   const devicesQuery = useDevicesQuery()
-  const recentLogsQuery = useLogsQuery({ limit: 8 })
-  const errorLogsQuery = useLogsQuery({ level: 'error', limit: 1 })
+  const alertsQuery = useAlertsQuery(undefined, 50)
+  const beaconsQuery = useBeaconsQuery(30)
+  const ackMutation = useAckAlertMutation()
 
   const devices = devicesQuery.data ?? []
+  const alerts = alertsQuery.data?.items ?? []
+  const openCount = alertsQuery.data?.open_count ?? 0
+  const beacons = beaconsQuery.data ?? []
+
+  const pingFrom = useMemo(
+    () => new Date(Date.now() - PING_RANGE_MS).toISOString(),
+    [],
+  )
+  const pingsQuery = usePingsQuery(pingFrom)
+  const pingSamples: PingSample[] = useMemo(
+    () =>
+      (pingsQuery.data ?? []).map((p) => ({
+        deviceId: p.device_id,
+        at: p.recorded_at,
+        latencyMs: p.latency_ms,
+        ok: true,
+      })),
+    [pingsQuery.data],
+  )
 
   const chartDevices = useMemo(() => devices.slice(0, CHART_DEVICE_COUNT), [devices])
 
@@ -111,44 +136,41 @@ export function DashboardPage() {
       staleTime: REFRESH_HISTORY_MS,
     })),
   })
-  const wifiQueries = useQueries({
-    queries: chartDevices.map((d: ApiDevice) => ({
-      queryKey: deviceKeys.wifiHistory(d.id, from, to),
-      queryFn: () => getWifiHistory(d.id, from, to),
-      enabled: chartDevices.length > 0,
-      refetchInterval: REFRESH_HISTORY_MS,
-      staleTime: REFRESH_HISTORY_MS,
-    })),
-  })
 
   const weatherReadings = useMemo(
     () => weatherQueries.flatMap((q) => q.data ?? []),
     [weatherQueries],
   )
-  const wifiReadings = useMemo(
-    () => wifiQueries.flatMap((q) => q.data ?? []),
-    [wifiQueries],
-  )
   const chartsLoading =
-    devicesQuery.isLoading || weatherQueries.some((q) => q.isLoading) ||
-    wifiQueries.some((q) => q.isLoading)
+    devicesQuery.isLoading || weatherQueries.some((q) => q.isLoading)
 
   const chartDeviceIds = chartDevices.map((d) => d.id)
+  const pingDeviceIds = devices.map((d) => d.id)
+
+  const openAlerts = alerts.filter((a) => !a.acknowledged)
+
+  const recentBeacons = useMemo(
+    () =>
+      [...beacons]
+        .sort((a, b) => b.recorded_at.localeCompare(a.recorded_at))
+        .slice(0, 6),
+    [beacons],
+  )
+
+  function beaconStatus(rssi: number | null | undefined): BeaconStatus {
+    if (rssi == null) return 'ok'
+    return rssi < settings.weakRssiThreshold ? 'weak' : 'ok'
+  }
 
   const onlineCount = devices.filter((d) => d.online).length
-  const rttValues = devices
-    .map((d) => d.rtt_ms)
-    .filter((v): v is number => typeof v === 'number')
-  const avgRtt = rttValues.length
-    ? Math.round(rttValues.reduce((a, b) => a + b, 0) / rttValues.length)
+  const offlineCount = devices.length - onlineCount
+  const pingValues = pingSamples.map((p) => p.latencyMs)
+  const avgPing = pingValues.length
+    ? Math.round(pingValues.reduce((a, b) => a + b, 0) / pingValues.length)
     : null
-  const weakSignalCount = devices.filter(
-    (d) => typeof d.wifi_rssi_dbm === 'number' &&
-      d.wifi_rssi_dbm < settings.weakRssiThreshold,
+  const weakBeacons = beacons.filter(
+    (b) => b.wifi_rssi_dbm != null && b.wifi_rssi_dbm < settings.weakRssiThreshold,
   ).length
-  const errorLogCount = errorLogsQuery.data?.total ?? null
-
-  const recentLogs = recentLogsQuery.data?.items ?? []
 
   return (
     <Stack spacing={2.5}>
@@ -157,7 +179,7 @@ export function DashboardPage() {
           Dashboard
         </Typography>
         <Typography variant="body2" color="text.secondary">
-          Fleet pulse — trends, signal health, and recent log events.
+          Fleet pulse — trends, alerts, and recent beacons.
         </Typography>
       </Box>
 
@@ -166,32 +188,32 @@ export function DashboardPage() {
           <StatCard
             title="Devices online"
             value={devicesQuery.isLoading ? '—' : `${onlineCount}/${devices.length}`}
-            subtitle="Reporting to the API"
+            subtitle={`${offlineCount} offline`}
             icon={<DevicesIcon />}
           />
         </Grid>
         <Grid size={{ xs: 12, sm: 6, md: 3 }}>
           <StatCard
-            title="Avg RTT"
-            value={avgRtt == null ? '—' : `${avgRtt} ms`}
-            subtitle="App-level ping, devices reporting"
+            title="Avg ping"
+            value={avgPing == null ? '—' : `${avgPing} ms`}
+            subtitle="Last 30 minutes, app-level RTT"
             icon={<NetworkCheckIcon />}
           />
         </Grid>
         <Grid size={{ xs: 12, sm: 6, md: 3 }}>
           <StatCard
-            title="Error logs"
-            value={errorLogCount == null ? '—' : String(errorLogCount)}
-            subtitle="Total logged at error level"
-            icon={<ErrorOutlineIcon />}
+            title="Open alerts"
+            value={alertsQuery.isLoading ? '—' : String(openCount)}
+            subtitle="Unacknowledged fleet events"
+            icon={<NotificationImportantIcon />}
           />
         </Grid>
         <Grid size={{ xs: 12, sm: 6, md: 3 }}>
           <StatCard
-            title="Weak signal"
-            value={devicesQuery.isLoading ? '—' : String(weakSignalCount)}
-            subtitle={`Below ${settings.weakRssiThreshold} dBm`}
-            icon={<SignalWifi2BarLockIcon />}
+            title="Beacon issues"
+            value={beaconsQuery.isLoading ? '—' : `${offlineCount + weakBeacons}`}
+            subtitle={`${offlineCount} offline · ${weakBeacons} weak`}
+            icon={<CellTowerIcon />}
           />
         </Grid>
       </Grid>
@@ -221,13 +243,13 @@ export function DashboardPage() {
           </ChartPanel>
         </Grid>
         <Grid size={{ xs: 12, md: 5 }}>
-          <ChartPanel title="Wi-Fi RSSI" subtitle="Last 12 hours">
-            {chartsLoading ? (
+          <ChartPanel title="Ping latency" subtitle="Last 30 minutes">
+            {pingsQuery.isLoading ? (
               <ChartLoading height={260} />
             ) : (
-              <RssiHistoryChart
-                readings={wifiReadings}
-                deviceIds={chartDeviceIds}
+              <PingLatencyChart
+                pings={pingSamples}
+                deviceIds={pingDeviceIds}
                 deviceLabel={deviceName}
                 height={260}
               />
@@ -236,95 +258,151 @@ export function DashboardPage() {
         </Grid>
       </Grid>
 
-      <Paper variant="outlined" sx={{ overflow: 'hidden' }}>
-        <Box
-          sx={{
-            px: 2,
-            py: 1.5,
-            borderBottom: 1,
-            borderColor: 'divider',
-            display: 'flex',
-            justifyContent: 'space-between',
-            alignItems: 'center',
-          }}
-        >
-          <Typography variant="subtitle1">Recent log events</Typography>
-          <Button component={RouterLink} to="/logs" size="small">
-            View logs
-          </Button>
-        </Box>
-        <Table size="small">
-          <TableHead>
-            <TableRow>
-              <TableCell>Time</TableCell>
-              <TableCell>Level</TableCell>
-              <TableCell>Device</TableCell>
-              <TableCell>Source</TableCell>
-              <TableCell>Message</TableCell>
-            </TableRow>
-          </TableHead>
-          <TableBody>
-            {recentLogs.map((log) => (
-              <TableRow key={log.id} hover>
-                <TableCell sx={{ whiteSpace: 'nowrap' }}>
-                  {formatTime(log.recorded_at)}
-                </TableCell>
-                <TableCell>
-                  <LogLevelChip level={log.level as LogLevel} />
-                </TableCell>
-                <TableCell>
-                  <Typography
-                    component={RouterLink}
-                    to={`/devices/${log.device_id}`}
-                    variant="body2"
-                    sx={{
-                      color: 'text.primary',
-                      textDecoration: 'underline',
-                      textUnderlineOffset: 2,
-                    }}
-                  >
-                    {deviceName(log.device_id)}
+      <Grid container spacing={2}>
+        <Grid size={{ xs: 12, md: 5 }}>
+          <Paper variant="outlined" sx={{ overflow: 'hidden', height: '100%' }}>
+            <Box sx={{ px: 2, py: 1.5, borderBottom: 1, borderColor: 'divider' }}>
+              <Typography variant="subtitle1">Open alerts</Typography>
+            </Box>
+            <Stack divider={<Box sx={{ borderBottom: 1, borderColor: 'divider' }} />}>
+              {openAlerts.length === 0 && !alertsQuery.isLoading && (
+                <Box sx={{ px: 2, py: 3 }}>
+                  <Typography variant="body2" color="text.secondary">
+                    No open alerts.
                   </Typography>
-                </TableCell>
-                <TableCell>
-                  <Typography
-                    variant="body2"
-                    sx={{ fontFamily: 'ui-monospace, monospace', fontSize: 12 }}
+                </Box>
+              )}
+              {openAlerts.map((a) => (
+                <Box key={a.id} sx={{ px: 2, py: 1.5 }}>
+                  <Stack
+                    direction="row"
+                    spacing={1}
+                    alignItems="center"
+                    justifyContent="space-between"
+                    sx={{ mb: 0.5 }}
                   >
-                    {log.source}
+                    <Stack direction="row" spacing={1} alignItems="center">
+                      <AlertSeverityChip severity={a.severity as never} />
+                      <Typography variant="subtitle2">{a.title}</Typography>
+                    </Stack>
+                    <Button
+                      size="small"
+                      disabled={ackMutation.isPending}
+                      onClick={() => ackMutation.mutate(a.id)}
+                    >
+                      Ack
+                    </Button>
+                  </Stack>
+                  <Typography variant="body2" color="text.secondary">
+                    {a.detail}
                   </Typography>
-                </TableCell>
-                <TableCell>
-                  <Typography
-                    variant="body2"
-                    sx={{
-                      maxWidth: 420,
-                      overflow: 'hidden',
-                      textOverflow: 'ellipsis',
-                      whiteSpace: 'nowrap',
-                    }}
-                  >
-                    {log.message}
+                  <Typography variant="caption" color="text.secondary">
+                    {a.device_id ? (
+                      <>
+                        <Typography
+                          component={RouterLink}
+                          to={`/devices/${a.device_id}`}
+                          variant="caption"
+                          sx={{
+                            color: 'text.primary',
+                            textDecoration: 'underline',
+                            textUnderlineOffset: 2,
+                          }}
+                        >
+                          {deviceName(a.device_id)}
+                        </Typography>
+                        {' · '}
+                      </>
+                    ) : null}
+                    {formatTime(a.created_at)}
                   </Typography>
-                </TableCell>
-              </TableRow>
-            ))}
-            {recentLogs.length === 0 && !recentLogsQuery.isLoading && (
-              <TableRow>
-                <TableCell colSpan={5}>
-                  <Typography
-                    variant="body2"
-                    color="text.secondary"
-                    sx={{ py: 4, textAlign: 'center' }}
-                  >
-                    No log events yet.
-                  </Typography>
-                </TableCell>
-              </TableRow>
-            )}
-          </TableBody>
-        </Table>
-      </Paper>
+                </Box>
+              ))}
+            </Stack>
+          </Paper>
+        </Grid>
+
+        <Grid size={{ xs: 12, md: 7 }}>
+          <Paper variant="outlined" sx={{ overflow: 'hidden', height: '100%' }}>
+            <Box
+              sx={{
+                px: 2,
+                py: 1.5,
+                borderBottom: 1,
+                borderColor: 'divider',
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+              }}
+            >
+              <Typography variant="subtitle1">Recent beacons</Typography>
+              <Button component={RouterLink} to="/logs" size="small">
+                View logs
+              </Button>
+            </Box>
+            <Table size="small">
+              <TableHead>
+                <TableRow>
+                  <TableCell>Time</TableCell>
+                  <TableCell>Device</TableCell>
+                  <TableCell>Status</TableCell>
+                  <TableCell align="right">RSSI</TableCell>
+                  <TableCell align="right">Uptime</TableCell>
+                  <TableCell align="right">Free heap</TableCell>
+                </TableRow>
+              </TableHead>
+              <TableBody>
+                {recentBeacons.map((b) => (
+                  <TableRow key={b.id} hover>
+                    <TableCell sx={{ whiteSpace: 'nowrap' }}>
+                      {formatTime(b.recorded_at)}
+                    </TableCell>
+                    <TableCell>
+                      <Typography
+                        component={RouterLink}
+                        to={`/devices/${b.device_id}`}
+                        variant="body2"
+                        sx={{
+                          color: 'text.primary',
+                          textDecoration: 'underline',
+                          textUnderlineOffset: 2,
+                        }}
+                      >
+                        {deviceName(b.device_id)}
+                      </Typography>
+                    </TableCell>
+                    <TableCell>
+                      <BeaconStatusChip status={beaconStatus(b.wifi_rssi_dbm)} />
+                    </TableCell>
+                    <TableCell align="right">
+                      {b.wifi_rssi_dbm != null ? `${b.wifi_rssi_dbm}` : '—'}
+                    </TableCell>
+                    <TableCell align="right">
+                      {b.uptime_sec != null ? formatBeaconUptime(b.uptime_sec) : '—'}
+                    </TableCell>
+                    <TableCell align="right">
+                      {b.free_heap_kb != null ? `${b.free_heap_kb} KB` : '—'}
+                    </TableCell>
+                  </TableRow>
+                ))}
+                {recentBeacons.length === 0 && !beaconsQuery.isLoading && (
+                  <TableRow>
+                    <TableCell colSpan={6}>
+                      <Typography
+                        variant="body2"
+                        color="text.secondary"
+                        sx={{ py: 4, textAlign: 'center' }}
+                      >
+                        No beacons received yet.
+                      </Typography>
+                    </TableCell>
+                  </TableRow>
+                )}
+              </TableBody>
+            </Table>
+          </Paper>
+        </Grid>
+      </Grid>
     </Stack>
   )
 }
