@@ -262,10 +262,11 @@ On `pong` from an authenticated session, the server:
 
 1. Times its own probe: the `id` of every sent ping is recorded in the hub, and the pong consumes that entry, so `rtt = now - sent_at`. This is the measurement used in practice, and it does not depend on the device echoing `ts` or on clock sync.
 2. Falls back to `rtt = now_ms - ts` only when the `id` matches no pending probe (for example a device-initiated keepalive). A `pong` with neither a pending probe nor a non-zero `ts` is ignored, and negative values are ignored.
-3. Clamps the value to `math.MaxInt32`.
-3. Stores it in the hub's per-device RTT map.
-4. Writes `devices.rtt_ms`, `devices.status_at = NOW()`, `devices.last_seen_at = NOW()`.
-5. Inserts a `device_pings` row with `latency_ms = rtt`.
+3. Rejects the sample when the round trip exceeds `hub.MaxProbeRTT` (10 s): that pong sat in a socket buffer while the device was unreachable, so it measures downtime, not latency. The probe entry is consumed and nothing is stored.
+4. Clamps the value to `math.MaxInt32`.
+5. Stores it in the hub's per-device RTT map.
+6. Writes `devices.rtt_ms`, `devices.status_at = NOW()`, `devices.last_seen_at = NOW()`.
+7. Inserts a `device_pings` row with `latency_ms = rtt`.
 
 The next ping carries the stored value back in `rtt_ms`, so the device can display the server's measurement. The firmware stores it when `0 < rtt_ms < 100000`, ages it out after 60 s, and renders `PING <n> ms` (or `PING disconnected` / `PING unauthenticated`) on its NETWORK screen; it also returns `rtt_ms` in the payload of a `ping` command result. A probe with no pong produces no ping row.
 
@@ -307,6 +308,6 @@ The device also receives `error` frames for `not authenticated` on `command_resu
 ## Session notes
 
 - Authentication is required for `telemetry`, `status`, `log`, `command_result`; each returns `not authenticated` otherwise and the connection stays open.
-- The handler sets no read or write deadline and no message size limit; liveness is inferred from TCP/WebSocket closure and from `last_seen_at` during the offline sweep.
+- The handler sets no read or write deadline and no message size limit. Liveness is inferred from inbound frames: `hub.Conn.Touch` stamps every frame the device sends, including pongs, and a session that stays silent for `hub.StaleAfter` (45 s, three probe rounds) is reported offline and closed by `hub.ReapStale`, which runs on the 15 s probe tick. Socket closure alone is not enough, because a powered-off device leaves its TCP connection half-open for minutes. Every device must therefore answer server pings: that is what keeps the session alive.
 - Command results, auth failures and command outcomes are recorded in `device_logs`, which the admin Logs page reads.
 - Both device implementations reconnect with a 3 second delay and re-authenticate against a fresh challenge.

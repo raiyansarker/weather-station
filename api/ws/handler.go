@@ -56,6 +56,10 @@ func (h *Handler) Handle(c *websocket.Conn) {
 		if err != nil {
 			return
 		}
+		// Any inbound frame — pong, telemetry, status, log — proves the device
+		// is alive. The hub times liveness from here: a powered-off device
+		// leaves the socket open without a FIN.
+		conn.Touch()
 
 		var env Envelope
 		if err := json.Unmarshal(raw, &env); err != nil {
@@ -319,7 +323,9 @@ func (h *Handler) Handle(c *websocket.Conn) {
 // measureRTT resolves a pong to a round trip. The server's own probe
 // timing wins: firmware with a 32-bit long cannot hold a millisecond
 // timestamp and echoes ts 0, which must not discard the sample. The
-// echoed ts is only a fallback for peers that do carry it.
+// echoed ts is only a fallback for peers that do carry it, and a value
+// beyond MaxProbeRTT is rejected either way — that is a buffered frame
+// delivered minutes late after the device came back, not a latency.
 func measureRTT(h *hub.Hub, deviceID string, frame PingPongFrame) (int64, bool) {
 	if rtt, ok := h.TakeProbeRTT(deviceID, frame.ID); ok {
 		return clampRTT(rtt), true
@@ -328,7 +334,7 @@ func measureRTT(h *hub.Hub, deviceID string, frame PingPongFrame) (int64, bool) 
 		return 0, false
 	}
 	rtt := time.Now().UnixMilli() - frame.TS
-	if rtt < 0 {
+	if rtt < 0 || rtt > hub.MaxProbeRTT.Milliseconds() {
 		return 0, false
 	}
 	return clampRTT(rtt), true

@@ -4,17 +4,47 @@ import (
 	"encoding/json"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gofiber/contrib/websocket"
 )
 
-// Conn wraps a websocket connection with a write mutex.
+// WSConn is the part of a websocket connection the hub needs. It exists so
+// tests can drive the hub without a real socket.
+type WSConn interface {
+	WriteJSON(v any) error
+	WriteMessage(messageType int, data []byte) error
+	Close() error
+}
+
+// Conn wraps a websocket connection with a write mutex and an inbound
+// activity stamp.
+//
+// A powered-off device never sends a FIN: its TCP session stays open until
+// retransmissions exhaust (minutes), so closure alone cannot be trusted for
+// liveness. The server probes every 15 s and the stamp below moves on every
+// inbound frame, including those pongs (see StaleAfter).
 type Conn struct {
-	WS       *websocket.Conn
+	WS       WSConn
 	DeviceID string
 	writeMu  sync.Mutex
 	closing  bool
+	lastIn   atomic.Int64 // unix nanoseconds of the newest inbound frame
+}
+
+// Touch records inbound activity from the device.
+func (c *Conn) Touch() {
+	c.lastIn.Store(time.Now().UnixNano())
+}
+
+// SinceInbound reports how long the device has been silent.
+func (c *Conn) SinceInbound() time.Duration {
+	last := c.lastIn.Load()
+	if last == 0 {
+		return 0
+	}
+	return time.Since(time.Unix(0, last))
 }
 
 func (c *Conn) WriteJSON(v any) error {
@@ -44,9 +74,24 @@ type Hub struct {
 	cmds    map[string]time.Time // command id -> when we sent the command
 }
 
-// probeTTL bounds the pending-probe and pending-command maps: a reply that
-// never arrives must not leak an entry.
-const probeTTL = 5 * time.Minute
+// Timing constants.
+const (
+	// StaleAfter is how long a session may stay silent before it counts as
+	// offline. The server probes every 15 s and every device answers a probe
+	// with a pong, so three unanswered rounds means the device is gone even
+	// though TCP has not noticed yet.
+	StaleAfter = 45 * time.Second
+	// MaxProbeRTT bounds what still counts as a latency sample. A pong that
+	// arrives later sat in a stalled or half-dead socket while the device was
+	// unreachable; recording it would report a minutes-long "ping".
+	MaxProbeRTT = 10 * time.Second
+	// probeTTL bounds the pending-probe map: a reply that never arrives
+	// must not leak an entry.
+	probeTTL = MaxProbeRTT
+	// cmdTTL bounds the pending-command map, which is kept longer than a
+	// probe because the panel waits up to 10 s for a command ack.
+	cmdTTL = 5 * time.Minute
+)
 
 func New() *Hub {
 	return &Hub{
@@ -61,7 +106,7 @@ func New() *Hub {
 // across all devices.
 func probeKey(deviceID, id string) string { return deviceID + "|" + id }
 
-// pruneLocked drops pending entries that are older than probeTTL.
+// pruneLocked drops pending entries that are older than their TTL.
 // The caller must hold h.mu.
 func (h *Hub) pruneLocked(now time.Time) {
 	for k, at := range h.probes {
@@ -70,7 +115,7 @@ func (h *Hub) pruneLocked(now time.Time) {
 		}
 	}
 	for k, at := range h.cmds {
-		if now.Sub(at) > probeTTL {
+		if now.Sub(at) > cmdTTL {
 			delete(h.cmds, k)
 		}
 	}
@@ -94,6 +139,9 @@ func (h *Hub) DropProbe(deviceID, id string) {
 }
 
 // TakeProbeRTT consumes a recorded probe and reports how long its pong took.
+// A pong that arrives after MaxProbeRTT is not a latency sample: the device
+// was unreachable and the frame sat in a socket buffer, so the entry is
+// dropped and reported as missing instead.
 func (h *Hub) TakeProbeRTT(deviceID, id string) (int64, bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -103,7 +151,11 @@ func (h *Hub) TakeProbeRTT(deviceID, id string) (int64, bool) {
 		return 0, false
 	}
 	delete(h.probes, key)
-	return time.Since(at).Milliseconds(), true
+	rtt := time.Since(at)
+	if rtt > MaxProbeRTT {
+		return 0, false
+	}
+	return rtt.Milliseconds(), true
 }
 
 // MarkCommandSent remembers when a command was written to a device.
@@ -161,30 +213,61 @@ func (h *Hub) Unregister(conn *Conn) {
 	}
 }
 
-// IsOnline reports whether a device has an active session.
+// IsOnline reports whether a device has an active, live session. A session
+// whose device has gone silent for longer than StaleAfter is not live: a
+// powered-off device leaves its TCP connection half-open for minutes, so the
+// map entry alone would keep reporting it online.
 func (h *Hub) IsOnline(deviceID string) bool {
 	h.mu.RLock()
-	defer h.mu.RUnlock()
-	_, ok := h.devices[deviceID]
-	return ok
+	conn, ok := h.devices[deviceID]
+	h.mu.RUnlock()
+	if !ok {
+		return false
+	}
+	return conn.SinceInbound() <= StaleAfter
 }
 
-// OnlineIDs returns ULID keys for currently connected devices.
+// ReapStale closes and forgets sessions that have been silent for longer
+// than StaleAfter, so a dead socket cannot linger in the hub (or keep its
+// handler goroutine blocked in ReadMessage). Returns the number reaped.
+func (h *Hub) ReapStale() int {
+	h.mu.Lock()
+	reaped := make([]*Conn, 0, len(h.devices))
+	for id, conn := range h.devices {
+		if conn.SinceInbound() <= StaleAfter {
+			continue
+		}
+		delete(h.devices, id)
+		reaped = append(reaped, conn)
+	}
+	h.mu.Unlock()
+
+	for _, conn := range reaped {
+		conn.writeMu.Lock()
+		conn.closing = true
+		conn.writeMu.Unlock()
+		_ = conn.WS.Close()
+	}
+	return len(reaped)
+}
+
+// OnlineIDs returns ULID keys for currently live devices.
 func (h *Hub) OnlineIDs() []string {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
 	out := make([]string, 0, len(h.devices))
-	for id := range h.devices {
+	for id, conn := range h.devices {
+		if conn.SinceInbound() > StaleAfter {
+			continue
+		}
 		out = append(out, id)
 	}
 	return out
 }
 
-// CountOnline returns the number of connected sessions.
+// CountOnline returns the number of live sessions.
 func (h *Hub) CountOnline() int {
-	h.mu.RLock()
-	defer h.mu.RUnlock()
-	return len(h.devices)
+	return len(h.OnlineIDs())
 }
 
 // SendJSON sends a JSON payload to a connected device.

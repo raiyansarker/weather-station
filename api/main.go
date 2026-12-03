@@ -89,10 +89,16 @@ func main() {
 	adminGroup.Get("/pings", adminHandler.ListPings)
 
 	// App-level RTT (WS ping/pong), not ICMP — upserts devices.rtt_ms.
+	// The same tick drops sessions that stopped answering, so a device that
+	// loses power without closing its socket is reported offline within
+	// StaleAfter instead of waiting for TCP to give up.
 	go func() {
 		t := time.NewTicker(15 * time.Second)
 		defer t.Stop()
 		for range t.C {
+			if n := deviceHub.ReapStale(); n > 0 {
+				log.Printf("hub: reaped %d stale session(s)", n)
+			}
 			deviceHub.ProbeRTT()
 		}
 	}()
