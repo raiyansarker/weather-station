@@ -292,6 +292,7 @@ func (h *Handler) Handle(c *websocket.Conn) {
 			if rtt > int64(^uint32(0)>>1) {
 				rtt = int64(^uint32(0) >> 1)
 			}
+			h.Hub.SetRTT(deviceID, rtt)
 			_ = h.Queries.UpdateDeviceRTT(context.Background(), database.UpdateDeviceRTTParams{
 				ID:    deviceID,
 				RttMs: pgtype.Int4{Int32: int32(rtt), Valid: true},

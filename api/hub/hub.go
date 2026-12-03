@@ -39,11 +39,13 @@ func (c *Conn) WriteMessage(messageType int, data []byte) error {
 type Hub struct {
 	mu      sync.RWMutex
 	devices map[string]*Conn
+	rtt     map[string]int64
 }
 
 func New() *Hub {
 	return &Hub{
 		devices: make(map[string]*Conn),
+		rtt:     make(map[string]int64),
 	}
 }
 
@@ -137,11 +139,39 @@ func (h *Hub) BroadcastJSON(v any) {
 func (h *Hub) ProbeRTT() {
 	ts := time.Now().UnixMilli()
 	id := fmt.Sprintf("rtt-%d", ts)
-	h.BroadcastJSON(map[string]any{
-		"type": "ping",
-		"id":   id,
-		"ts":   ts,
-	})
+	h.mu.RLock()
+	conns := make([]*Conn, 0, len(h.devices))
+	for _, c := range h.devices {
+		conns = append(conns, c)
+	}
+	h.mu.RUnlock()
+	for _, c := range conns {
+		payload := map[string]any{
+			"type": "ping",
+			"id":   id,
+			"ts":   ts,
+		}
+		if rtt := h.GetRTT(c.DeviceID); rtt > 0 {
+			payload["rtt_ms"] = rtt
+		}
+		data, err := json.Marshal(payload)
+		if err != nil {
+			continue
+		}
+		_ = c.WriteMessage(websocket.TextMessage, data)
+	}
+}
+
+func (h *Hub) SetRTT(deviceID string, rttMs int64) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.rtt[deviceID] = rttMs
+}
+
+func (h *Hub) GetRTT(deviceID string) int64 {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return h.rtt[deviceID]
 }
 
 var ErrDeviceOffline = fmt.Errorf("device offline")

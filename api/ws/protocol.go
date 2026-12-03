@@ -89,7 +89,8 @@ type ErrorFrame struct {
 type PingPongFrame struct {
 	Type string `json:"type"`
 	ID   string `json:"id,omitempty"`
-	TS   int64  `json:"ts,omitempty"` // unix milliseconds when server sent the ping
+	TS    int64  `json:"ts,omitempty"`     // unix milliseconds when server sent the ping
+	RttMs int64  `json:"rtt_ms,omitempty"` // last server-measured RTT, echoed on ping
 }
 
 // AllowedCommands are the v1 command names the admin API may send.
