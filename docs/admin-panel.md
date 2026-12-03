@@ -1,0 +1,117 @@
+# Admin panel
+
+`admin/` — React 19 SPA built with Vite, Material UI 7 and MUI X Charts, TanStack Query for data fetching, React Router 7 for routes, `@legendapp/state` for local persisted settings.
+
+```bash
+cd admin
+npm install
+npm run dev      # http://localhost:5173, proxies /api and /health to http://localhost:8000
+npm run build    # static bundle in dist/
+```
+
+The API does not serve this bundle; the panel talks to whatever base URL is configured in Setup.
+
+## Connection setup and routes
+
+`Setup` stores `{ apiBaseUrl, apiKey }` in `localStorage` under `weather-admin-auth`. Every request sends `Authorization: Bearer <apiKey>`; the default base URL is `http://localhost:8000`. The API key is `ADMIN_MASTER_PASSWORD` ([api.md](api.md#authentication)).
+
+When either field is empty, all routes redirect to `/setup` (`RequireSetup`). Routes:
+
+| Path | Page |
+| --- | --- |
+| `/setup` | Setup |
+| `/` | Dashboard |
+| `/devices` | Devices |
+| `/devices/:deviceId` | Device detail, `:deviceId` is the ULID |
+| `/logs` | Logs, accepts `?device=<ULID>` |
+| `/history` | History, accepts `?device=<ULID>` |
+| `/settings` | Settings |
+| `*` | redirect to `/` |
+
+## Polling
+
+TanStack Query defaults: `staleTime` 5 s, `retry` 1, refetch on window focus. Per-query intervals from `admin/src/api/hooks.ts`:
+
+| Constant | Interval | Used by |
+| --- | --- | --- |
+| `REFRESH_DEVICES_MS` | 5 s | Device list, device detail, beacons |
+| `REFRESH_LIVE_MS` | 5 s | Live weather, pings |
+| `REFRESH_LOGS_MS` | 10 s | Logs, alerts |
+| `REFRESH_HISTORY_MS` | 60 s | Weather history, Wi-Fi history (also the `staleTime`) |
+
+There is no WebSocket or SSE feed in the panel; everything is polling against the REST API.
+
+## Dashboard
+
+Data: `GET /devices` (5 s), `GET /alerts?limit=50` (10 s), `GET /beacons?limit=30` (5 s), `GET /pings?from=<now-30m>&limit=500` (5 s), `GET /weather/history` for up to 3 devices over 12 hours (60 s).
+
+| Element | Content |
+| --- | --- |
+| Devices online | `online/total`, subtitle shows the offline count |
+| Avg ping | Mean of the last 30 minutes of `device_pings.latency_ms`, labelled as application-level RTT |
+| Open alerts | `open_count` from the alerts response |
+| Beacon issues | `offline + weak`, where weak is a beacon RSSI at or below the threshold |
+| Temperature chart | 12 hour series for the first 3 devices in the list |
+| Ping latency chart | 30 minute series for every device |
+| Open alerts list | Unacknowledged alerts with an `Ack` action |
+| Recent beacons | Six newest of the 30 fetched beacons, with online/weak/offline status |
+
+Alert acknowledgement calls `POST /alerts/:id/ack` and invalidates the `['alerts']` query on success. The list refreshes on the next 10 s poll.
+
+## Devices
+
+Data: `GET /devices` (5 s). Client-side search across name, `device_id`, ULID, location, firmware and IP, plus an online/offline filter. The table shows name, identity, location, status, latency, Wi-Fi RSSI, firmware and last seen, with a row action menu.
+
+Row actions:
+
+| Action | Effect |
+| --- | --- |
+| Open | Navigate to `/devices/:id` |
+| View logs | `/logs?device=<ULID>` |
+| View history | `/history?device=<ULID>` |
+| Ping now | `POST /devices/:id/commands` with `{"name":"ping"}`; disabled while offline |
+| Reboot | `POST /devices/:id/commands` with `{"name":"reboot"}`; disabled while offline; opens a device log dialog |
+| Remove | Confirmation dialog, then `DELETE /devices/:id` |
+
+Command acknowledgements are polled from the log table, not pushed: after sending, the page calls `GET /logs?device_id=<ULID>&q=<command_id>&limit=5` every 700 ms for up to 10 s and reports `acked`, `failed`, or `no ack after 10 s`. When the device returns a `payload`, the API stores it in the command-result log entry (`fields.payload`), so a ping ack shows `rtt_ms` from `fields.payload.rtt_ms`; other commands show the plain `acked` toast.
+
+### Add device
+
+`Add device` opens a two-step drawer:
+
+1. Form: device ID, display name, location, Wi-Fi SSID and password, and two telemetry groups (sensors, internal), each with an enable switch and an interval of 5–3600 seconds; at least one group must be enabled.
+2. On submit, the panel generates an Ed25519 key pair with Web Crypto, calls `POST /api/v1/admin/devices` with `public_key_spki`, then shows a generated `config.yaml` that embeds the matching `private_key_pkcs8` and the WebSocket URL derived from the configured API base URL. Copy or download, then flash the device.
+
+The private key exists only in that generated file; it is not stored by the API or the panel.
+
+## Device detail
+
+Data: `GET /devices/:id` (5 s), `GET /devices/:id/weather/live` (5 s), `GET /weather/history` and `GET /wifi/history` over the last 12 hours (60 s).
+
+| Element | Content |
+| --- | --- |
+| Header | Name, online chip, `device_id`, location, actions |
+| Stats | Latency (`timeout` when offline), Wi-Fi signal with SSID hint, uptime, firmware, last seen with latest temperature/humidity hint |
+| Climate chart | Temperature and humidity over 12 hours, live reading appended to the series |
+| Wi-Fi chart | `wifi_readings` RSSI samples over 12 hours, hidden when empty |
+| Facts | IP, SSID, Wi-Fi RSSI, RTT, firmware, uptime, location, registry status, last seen, created |
+
+Actions: `Ping`, `Reboot` (both disabled while offline), `Logs`, `History`, `Remove`.
+
+## History
+
+Data: `GET /devices` (5 s) plus `GET /devices/:id/weather/history` per selected device (60 s). Device selector defaults to `all`, which charts up to 6 devices; ranges are 12 hours, 24 hours (default) and 7 days.
+
+Displays a temperature chart, a searchable table of readings (id, device, time, temperature, humidity, pressure, light) with 25/50/100 rows per page, and a detail sheet with the raw reading on row click. Temperature and pressure columns follow the units chosen in Settings.
+
+## Logs
+
+Data: `GET /logs` with `device_id`, `level`, `source`, `q`, `limit` (= rows per page) and `offset`, refreshed every 10 s. Filters: search text (`q`), level (all/error/warn/info/debug), source (all/device/wifi/ota/auth/ingest/api), device (all/registered devices). The table shows time, level chip, source, device link and event message; a row opens a detail sheet. Pagination uses the response `total`.
+
+## Settings
+
+Display preferences only: temperature unit (Celsius/Fahrenheit) and pressure unit (hPa/inHg). They live in panel state for the session and are not sent to the API or persisted to local storage. Other defaults in `admin/src/data/settings.ts` (ping interval, beacon thresholds, notifications, timezone, and similar) exist in the type but are not editable on this page.
+
+## Setup
+
+Form for API base URL and admin key. Saving rewrites the persisted auth object, then validates by calling `GET /api/v1/admin/devices`; on failure the previous values are restored and the error shown. With a valid key and no prior configuration, the panel navigates to `/devices`.
