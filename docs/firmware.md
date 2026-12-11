@@ -106,7 +106,7 @@ static const bool CONFIG_INTERNAL_ENABLED;
 static const unsigned CONFIG_INTERNAL_INTERVAL_SEC;
 ```
 
-`src/config_generated.h` and `data/` are gitignored. `src/config.h` (I2C pins SDA 22 / SCL 21, display timing constants) is a separate hand-written header, also gitignored; `src/config.example.h` is the tracked template. The generated header contains the Wi-Fi password and the Ed25519 seed in plain text, so it must stay out of version control.
+`src/config_generated.h` and `data/` are gitignored. `src/config.h` (I2C pins SDA 21 / SCL 22, display timing constants) is a separate hand-written header, also gitignored; `src/config.example.h` is the tracked template. The generated header contains the Wi-Fi password and the Ed25519 seed in plain text, so it must stay out of version control.
 
 Runtime effect: `main.cpp` copies every `CONFIG_*` value into a `DeviceConfig` struct once in `setup()`. No YAML parser or filesystem access is linked in.
 
@@ -161,8 +161,8 @@ The station reads an AHT20 + BMP280 breakout: temperature and humidity from the 
 | --- | --- |
 | `VIN` / `VCC` | `3V3` |
 | `GND` | `GND` |
-| `SDA` | `GPIO22` (`I2C_SDA`) |
-| `SCL` | `GPIO21` (`I2C_SCL`) |
+| `SDA` | `GPIO21` (`I2C_SDA`) |
+| `SCL` | `GPIO22` (`I2C_SCL`) |
 
 | Sensor | Address | Register level |
 | --- | --- | --- |
@@ -187,7 +187,7 @@ Telemetry frames carry no `recorded_at`, and the firmware has no NTP client and 
 
 ## OLED screens
 
-Display: SH1106 128x64 graphical OLED on I2C (`Wire.begin(22, 21)`) driven by U8g2 (`U8G2_SH1106_128X64_NONAME_F_HW_I2C`). Rendering lives in `display_oled.cpp`; screen content is built as a `UiPage` in `screens.cpp`.
+Display: SH1106 128x64 graphical OLED on I2C (`Wire.begin(21, 22)`) driven by U8g2 (`U8G2_SH1106_128X64_NONAME_F_HW_I2C`). Rendering lives in `display_oled.cpp`; screen content is built as a `UiPage` in `screens.cpp`.
 
 | Screen | Rows |
 | --- | --- |

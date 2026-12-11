@@ -2,9 +2,13 @@
 
 #include <stdint.h>
 
-// I2C wiring for the display
-constexpr int I2C_SDA = 22;
-constexpr int I2C_SCL = 21;
+// I2C wiring for the display, the AHT20 and the BMP280, all on one bus.
+// SDA is GPIO21 and SCL is GPIO22, which is this board's own default
+// (variants/doitESP32devkitV1/pins_arduino.h) and what ESP32 I2C guides assume.
+// The earlier 22/21 pair was reversed, so a bus wired the conventional way
+// looked intermittent instead of dead.
+constexpr int I2C_SDA = 21;
+constexpr int I2C_SCL = 22;
 
 // ---- Status LEDs ----
 // One lamp per link state, highest priority first: red, orange, yellow,
