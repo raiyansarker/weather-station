@@ -9,7 +9,7 @@ Dependencies:
 | U8g2 | `olikraus/U8g2` |
 | ArduinoJson | `bblanchon/ArduinoJson`, built with `-DARDUINOJSON_USE_LONG_LONG=1` (a millisecond timestamp needs 64 bits) |
 | WebSockets | `links2004/WebSockets` |
-| Adafruit AHTX0 | `adafruit/Adafruit AHTX0`, temperature and humidity |
+| AHT20 driver | in-tree at `src/aht20.cpp`, temperature and humidity, every wait bounded |
 | Adafruit BMP280 | `adafruit/Adafruit BMP280 Library`, barometric pressure |
 | TweetNaCl | vendored at `firmware/lib/tweetnacl` |
 
@@ -124,8 +124,8 @@ crypto_sign_seed_keypair(publicKey, privateKey, cfg->seed);
 
 Signing (in `sendAuth`):
 
-1. Build the exact byte string `v1|<device_id>|<nonce>` using `CONFIG_DEVICE_ID` and the challenge nonce.
-2. `crypto_sign` with the derived secret key.
+1. Build the exact byte string `v1|<device_id>|<nonce>` into a fixed 128-byte buffer using `CONFIG_DEVICE_ID` and the challenge nonce. `crypto_sign` writes `len + 64` bytes, and the nonce arrives from the network unchecked, so a message that does not fit is refused with `auth: canonical message of <n> bytes does not fit, not authenticating` instead of overrunning the stack. Today's longest message is 94 bytes (`3 + 47 + 1 + 43`).
+2. `crypto_sign` with the derived secret key, into a buffer sized from that message buffer plus the 64-byte signature.
 3. base64-encode the first 64 bytes with `mbedtls_base64_encode`.
 4. Send `{"type":"auth","device_id":...,"signature":...}`.
 
@@ -166,12 +166,16 @@ The station reads an AHT20 + BMP280 breakout: temperature and humidity from the 
 
 | Sensor | Address | Register level |
 | --- | --- | --- |
-| AHT20 | `0x38` | `Adafruit_AHTX0` |
+| AHT20 | `0x38` | `aht20.cpp` (bounded waits, no Adafruit driver) |
 | BMP280 | `0x76`, probed first, then `0x77` | `Adafruit_BMP280` |
 
 `readings.cpp` caches the values and refreshes them at most every `SENSOR_READ_MS = 2000` ms; the getters the screens and the telemetry path use never touch the bus. A field whose sensor never answered keeps showing the synthetic curve from `millis()`, so a board with nothing fitted still shows something plausible, and a sensor that answered once then fails keeps its last good value instead of jumping to the curve. `setup()` logs what was found: `sensors: aht20=ok bmp280=missing`.
 
+The AHT20 is driven by `aht20.cpp` rather than by the Adafruit AHTX0 library, because that library waits for the sensor's BUSY bit with no deadline: `while (getStatus() & AHTX0_STATUS_BUSY)`, and its `getStatus()` returns `0xFF` — BUSY set — whenever the read fails, so a sensor that ACKs its address but not its registers spins the loop task forever, at boot as well as on every read. Every wait here has a deadline (`MEASURE_TIMEOUT_MS = 100`, the datasheet's 80 ms plus margin) and every transaction sits behind the 50 ms Wire timeout, so a broken sensor fails the read instead of hanging the device. Frame decoding is `aht20DecodeFrame()` in `aht20_frame.h`, which refuses a frame whose status byte still has BUSY set.
+
 The synthetic curve is panel-only. `readingsAllReal()` is true only when all three values came from the hardware and the newest fully real read is younger than `SENSOR_STALE_MS = 15000` ms, and `sendTelemetry` returns early otherwise: the API stores a missing field as `0`, so a synthesized number would be persisted as if it had been measured. The Serial log says `telemetry: held back, no real sensor readings yet` and `telemetry: sending, sensors are live` on the transitions.
+
+A read also has to be physically plausible before it is cached, so a bus fault cannot masquerade as weather (`plausible.h`). Six zero bytes are a *valid* AHT20 reply, and the AHT10/20 transfer function `raw * 200 / 0x100000 - 50` turns them into exactly `-50.0` °C with `0.0` % RH — the offset of the formula is also its floor. A BMP280 whose calibration registers read back as `0xFF`, which is what an absent chip that still latches its address gives, reports roughly `620` hPa the same way, and a `0` hPa is the driver's own divide-by-zero answer. Accepted: temperature `-40…60` °C, humidity `>0…100` %, pressure `800…1100` hPa — the same bounds the public API applies in its `is_valid` predicate, so anything the firmware sends is also something the API keeps. An AHT20 frame is judged as a whole, because data byte 3 carries four bits of each field and a partly zeroed frame cannot be split into a good half and a bad half. A rejected read is discarded rather than cached: the field keeps its previous good value, `readingsAllReal()` goes stale after 15 s, and "SENSORS not real" turns the status LED yellow. The Serial log has one line per state change: `sensors: aht20 frame rejected t=-50.0 h=0.0`, `sensors: bmp280 pressure rejected 620.0 hPa`, and `... plausible again`.
 
 No light sensor is fitted, so `light_level` is always `0`.
 
@@ -198,6 +202,7 @@ Behaviour:
 - There is no separate Wi-Fi screen. The connecting state is the `NETWORK` screen itself, with its header and page dots kept, so it stays screen 2 of 3.
 - The visible screen redraws every `DISPLAY_UPDATE_MS = 1000` ms; while the down-state `NETWORK` screen is on display it redraws every `CONNECTING_UPDATE_MS = 400` ms so the dots animate.
 - Signal bars map RSSI to 0–4: `<= -100` → 0, `> -55` → 4, `> -67` → 3, `> -75` → 2, otherwise 1.
+- The render path allocates nothing: rows are `char[20]` filled by `vsnprintf`, and the IP row formats octets directly instead of `IPAddress::toString()`, which would build a `String` on every redraw. Heap work is confined to WebSocket frames (`sendJson`, `onWsEvent`) and released when the handler returns, so a leak shows up as a declining `free_heap_kb` in `status` frames and on the DEVICE screen, and cycles of allocate/free chatter show up in `min_free_heap_kb`.
 - `PING` is the round trip the server measured, echoed back in the next `ping` frame (`rtt_ms`).
 - The value is aged out after `PING_STALE_MS = 60000` ms, so a stopped probe loop shows `PING measuring` instead of an old number.
 - The bottom row states why there is no number: `PING disconnected` when the WebSocket is closed, `PING unauthenticated` while the auth handshake is pending.
