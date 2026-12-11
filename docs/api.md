@@ -2,7 +2,7 @@
 
 Served by the Fiber app in `api/main.go`. Handlers live in `api/handlers/admin/`, response models in `api/models/models.go`.
 
-- Base path: `/api/v1/admin`, except `/health`, `/docs`, `/swagger.json`.
+- Base path: `/api/v1/admin`, except `/health`, `/docs`, `/swagger.json` and the unauthenticated, aggregated `/api/v1/public` routes described under [Public API](#public-api).
 - Content type: `application/json` for request and response bodies.
 - Timestamps: RFC3339 on input, RFC3339 with sub-second precision on output.
 - `:id` path parameters are the **ULID primary key** (`devices.id`), not the string `device_id`.
@@ -50,6 +50,8 @@ All handler errors and the Fiber error handler return:
 | `POST` | `/api/v1/admin/alerts/:id/ack` | admin | `204` |
 | `GET` | `/api/v1/admin/beacons` | admin | `200` array of DeviceBeacon |
 | `GET` | `/api/v1/admin/pings` | admin | `200` array of DevicePing |
+| `GET` | `/api/v1/public/current` | none | `200` PublicCurrentResponse, `503` when nothing is stored |
+| `GET` | `/api/v1/public/readings?range=` | none | `200` PublicReadingsResponse, `503` when nothing is stored |
 
 The WebSocket endpoint `GET /ws/devices` is documented in [websocket-protocol.md](websocket-protocol.md).
 
@@ -329,3 +331,121 @@ Returns server-measured RTT samples ordered `recorded_at ASC`:
 ```
 
 Rows are created from `pong` frames whose round trip the server can time: the probe `id` is matched against the hub's pending probes, and an echoed `ts` only serves as a fallback. A pong with neither is ignored, and a round trip over `hub.MaxProbeRTT` (10 s) is dropped as a buffered frame rather than stored — see [websocket-protocol.md](websocket-protocol.md#ping-and-pong). Both device implementations send pongs only in reply to the server's 15 second probe, so in practice there is at most one sample per device per 15 seconds. Because the query sorts ascending and then limits, a `limit` smaller than the number of samples in the window returns the earliest rows, not the latest.
+
+## Public API
+
+`/api/v1/public` is unauthenticated, `GET` only, and aggregated **across every device with `status = 'active'`** — never per station. The payloads carry no device identifiers, names, locations, IPs, SSIDs or keys, so a station cannot be picked out of them. Handlers live in `api/handlers/public/`, models in `api/models/public.go`, queries in `api/sql/query.sql`.
+
+| Variable | Default | Effect |
+| --- | --- | --- |
+| `STATION_TZ` | `Asia/Dhaka` | Zone that daily/monthly buckets are cut in and that is reported as `timezone` |
+| `PUBLIC_LIVE_WINDOW` | `90m` | How old a station's newest reading may be for `/current` to count it |
+| `PUBLIC_CACHE_TTL` | `30s` | In-process response cache lifetime |
+
+### GET /api/v1/public/current
+
+Each reporting station contributes exactly one value — its own newest reading — and the published `mean`/`min`/`max` are computed across those per-station values, not across rows. A station whose newest reading is older than `PUBLIC_LIVE_WINDOW` is dropped; when that removes everybody the response is still `200` but `stale` is `true` and the measurement fields are omitted rather than filled with zeroes.
+
+```bash
+curl -s http://localhost:8000/api/v1/public/current
+```
+
+```json
+{
+  "network": {
+    "name": "Weather Station Network",
+    "stations": 3,
+    "stations_reporting": 2,
+    "sensors": ["AHT20", "BMP280"],
+    "cadence_minutes": 60,
+    "timezone": "Asia/Dhaka"
+  },
+  "current": {
+    "recorded_at": "2026-10-10T10:00:00Z",
+    "temperature_c": { "mean": 28.7, "min": 28.1, "max": 29.4 },
+    "relative_humidity_pct": { "mean": 68.4, "min": 66.0, "max": 71.2 },
+    "pressure_hpa": { "mean": 1011.3, "min": 1010.8, "max": 1011.9 },
+    "stations": 2
+  },
+  "observing_since": "2026-01-04T06:12:00Z",
+  "stale": false,
+  "generated_at": "2026-10-10T10:02:11Z"
+}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `network.stations` | Active device count in the registry |
+| `network.stations_reporting` | Stations that contributed (same as `current.stations`) |
+| `current.recorded_at` | Newest reading time used, omitted when stale |
+| `observing_since` | `min(recorded_at)` over all `weather_readings`, omitted when the table is empty |
+| `stale` | `true` when `stations_reporting == 0` |
+
+### GET /api/v1/public/readings
+
+| `range` | Resolution | Window |
+| --- | --- | --- |
+| `day` | `hourly` | last 24 h |
+| `week` (default) | `daily` | last 7 days |
+| `month` | `daily` | last 30 days |
+
+Buckets are cut on the **`STATION_TZ` wall clock** (`date_trunc('day'/'hour', recorded_at AT TIME ZONE STATION_TZ)` converted back to `timestamptz`), so a "day" is a local calendar day and not a UTC day. Bucket `start` values are rendered with the station offset; `from`/`to`/`generated_at` stay in UTC. Buckets with no readings are omitted.
+
+```bash
+curl -s 'http://localhost:8000/api/v1/public/readings?range=week'
+```
+
+```json
+{
+  "range": "week",
+  "resolution": "daily",
+  "timezone": "Asia/Dhaka",
+  "from": "2026-10-03T10:02:11Z",
+  "to": "2026-10-10T10:02:11Z",
+  "generated_at": "2026-10-10T10:02:11Z",
+  "buckets": [
+    {
+      "start": "2026-10-04T00:00:00+06:00",
+      "stations": 2,
+      "samples": 47,
+      "temperature": { "mean": 27.4, "min": 23.8, "max": 31.0 },
+      "humidity": { "mean": 72.0, "min": 63.0, "max": 84.0 },
+      "pressure": { "mean": 1012.0, "min": 1010.0, "max": 1013.0 }
+    }
+  ]
+}
+```
+
+**Values are means of station means.** Per bucket, per station, the station's own mean is computed first; the published `mean` is the average of those per-station means, so a station sampling every 20 minutes does not outvote one sampling hourly. Two stations with means 20 and 30 publish 25 regardless of 72 versus 24 samples — a flat average over rows would publish 22.5. `min`/`max` stay the extremes over the bucket's raw readings (spatial and temporal spread), `samples` is the raw reading count and `stations` the distinct station count. Numbers are rounded to one decimal.
+
+### Caching and conditional requests
+
+Both endpoints send `Cache-Control: public, max-age=60` and a weak `ETag` derived from the newest reading time used (plus the `range` for `/readings`). Repeat the request with the validator to get a bodyless `304`:
+
+```bash
+etag=$(curl -sI http://localhost:8000/api/v1/public/current | awk -F': ' 'tolower($1)=="etag"{print $2}' | tr -d '\r')
+curl -s -o /dev/null -w '%{http_code}\n' -H "If-None-Match: $etag" http://localhost:8000/api/v1/public/current
+```
+
+Responses are also cached in process for `PUBLIC_CACHE_TTL` (keyed by endpoint plus `range`), so a 304 or a repeated `200` can be served without touching Postgres. `Vary: Accept-Encoding` is set and the public group is gzip-compressed, so request `Accept-Encoding: gzip` for the larger readings payload.
+
+### Rate limit
+
+120 requests per minute per IP, fixed window, counted in process memory (the API is single-instance — device sessions live in memory for the same reason). Over the limit:
+
+```json
+{ "error": "Rate limit exceeded", "code": 429 }
+```
+
+### Status codes
+
+| Code | When |
+| --- | --- |
+| `200` | Aggregated payload (`stale: true` is still a `200`) |
+| `304` | `If-None-Match` matched the current validator |
+| `400` | Invalid `range`, or `STATION_TZ` is not a resolvable zone |
+| `405` | Anything other than `GET` |
+| `429` | Rate limit exceeded |
+| `503` | No active stations, or no readings stored yet |
+
+Errors keep the shared shape `{ "error": "...", "code": <int> }`, and CORS applies exactly as it does for `/api/v1/admin` (preflight `OPTIONS` returns `204` with `Access-Control-Allow-Origin`).

@@ -20,6 +20,9 @@ Read by `api/config/config.go` from the process environment, after loading `ENV_
 | `CORS_ALLOW_ORIGINS` | no | `*` | Comma-separated allow-list; empty becomes `*` |
 | `DATABASE_URL` | no | `postgres://postgres:postgres@localhost:5432/weather_station?sslmode=disable` | Postgres DSN |
 | `ENV_FILE` | no | `.env` | Alternate env file path |
+| `STATION_TZ` | no | `Asia/Dhaka` | IANA zone for the public API's daily/monthly buckets; an unresolvable value stops startup |
+| `PUBLIC_LIVE_WINDOW` | no | `90m` | Go duration; how old a station's newest reading may be to count in `/api/v1/public/current` |
+| `PUBLIC_CACHE_TTL` | no | `30s` | Go duration; in-process cache lifetime for public responses |
 
 ```bash
 # api/.env
@@ -27,6 +30,9 @@ ADMIN_MASTER_PASSWORD=change-me
 PORT=8000
 CORS_ALLOW_ORIGINS=*
 DATABASE_URL=postgres://postgres:postgres@localhost:5432/weather_station?sslmode=disable
+STATION_TZ=Asia/Dhaka
+PUBLIC_LIVE_WINDOW=90m
+PUBLIC_CACHE_TTL=30s
 ```
 
 CORS allows methods `GET,POST,PUT,PATCH,DELETE,OPTIONS` and headers `Origin,Content-Type,Accept,Authorization,X-Api-Key`.
@@ -109,7 +115,7 @@ npm run dev      # vite --port 3000
 npm run build    # dist/
 ```
 
-Static public display page with hard-coded sample data (`viewer/src/data/demo.ts`); it makes no API requests, so it has no operational dependency on the API. `vite.config.ts` declares port `5174`, but the `dev` script passes `--port 3000`, which wins.
+Public display page. It reads the API's unauthenticated, aggregated routes (`/api/v1/public/current` and `/api/v1/public/readings`), so it needs no credential but does need the API reachable; see [api.md](api.md#public-api). `vite.config.ts` declares port `5174`, but the `dev` script passes `--port 3000`, which wins.
 
 ## Device simulator
 

@@ -8,7 +8,7 @@ flowchart LR
     sim["Device simulator"] -->|"same protocol"| api
     api -->|"pgx pool"| db[("PostgreSQL")]
     admin["Admin panel"] -->|"REST + master key"| api
-    viewer["Viewer: static sample data, no API calls"]
+    viewer["Public viewer"] -->|"GET /api/v1/public/*: no auth, aggregated"| api
 ```
 
 ## Documentation
@@ -17,7 +17,7 @@ flowchart LR
 | --- | --- |
 | [docs/architecture.md](docs/architecture.md) | Components, data flow, ports, trust boundaries, background loops, deployment |
 | [docs/websocket-protocol.md](docs/websocket-protocol.md) | Device handshake, Ed25519 auth, every frame type with examples, RTT measurement, timestamps |
-| [docs/api.md](docs/api.md) | Admin REST endpoints: methods, auth, query parameters, response shapes |
+| [docs/api.md](docs/api.md) | Admin REST endpoints plus the public aggregated API: methods, auth, query parameters, response shapes |
 | [docs/database.md](docs/database.md) | Tables, columns, indexes, writers, 30-day retention, schema lifecycle |
 | [docs/firmware.md](docs/firmware.md) | Build and flash, build-time config generation, key derivation, reconnects, OLED screens |
 | [docs/admin-panel.md](docs/admin-panel.md) | Pages, data shown, polling intervals, alert and command handling |
@@ -31,7 +31,7 @@ flowchart LR
 | `api/` | Go, Fiber v2, pgx, sqlc | Device WebSocket endpoint, admin REST API, retention and alert loops |
 | `api/sql/` | PostgreSQL | `schema.sql` applied at startup, `query.sql` for sqlc |
 | `admin/` | React, Vite, MUI, TanStack Query | Authenticated admin panel |
-| `viewer/` | React, Vite, Tailwind | Static public display page |
+| `viewer/` | React, Vite, Tailwind | Public display page, reads the aggregated public API |
 | `demo-device/` | Go | Prod device tooling / device simulator speaking the device protocol |
 | `docs/` | Markdown | The documentation above |
 
@@ -79,6 +79,6 @@ Each LED is wired anode to the GPIO through a series resistor (330–470 Ω) and
 ## Current state
 
 - Firmware reads an AHT20 (temperature, humidity) and a BMP280 (pressure) over I2C; a board without them falls back to the old synthetic curve for the OLED only, telemetry frames are held back until the sensors are live, and `light_level` is always `0` because no light sensor is fitted.
-- The viewer renders fixed sample data and makes no API requests.
-- The API serves `/health`, `/docs`, `/swagger.json`, `/ws/devices` and `/api/v1/admin/*`; it does not serve the front-end bundles.
+- The viewer reads the unauthenticated, network-aggregated `/api/v1/public/*` endpoints: it gets no device identifiers and needs no admin key, and the API does the aggregation (mean of per-station means) rather than the page.
+- The API serves `/health`, `/docs`, `/swagger.json`, `/ws/devices`, `/api/v1/admin/*` and the public, unauthenticated `/api/v1/public/*`; it does not serve the front-end bundles.
 - Device sessions live in API process memory, so the API expects a single instance.

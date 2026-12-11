@@ -182,3 +182,88 @@ SELECT EXISTS (
       AND acknowledged = FALSE
       AND title = sqlc.arg('title')
 );
+
+-- name: CountActiveDevices :one
+-- Public API: registry size for the network summary. No device identifiers.
+SELECT count(*)::bigint FROM devices WHERE status = 'active';
+
+-- name: GetObservingSince :one
+SELECT min(recorded_at)::timestamptz AS observing_since FROM weather_readings;
+
+-- name: GetNewestReadingInWindow :one
+SELECT max(r.recorded_at)::timestamptz AS newest_reading_at
+FROM weather_readings r
+JOIN devices d ON d.id = r.device_id
+WHERE d.status = 'active'
+  AND r.recorded_at >= sqlc.arg('from_time')::timestamptz
+  AND r.recorded_at < sqlc.arg('to_time')::timestamptz;
+
+-- name: GetLatestReadingsPerActiveDevice :many
+-- DISTINCT ON picks each active station's own newest reading; the outer filter
+-- then drops stations that have not reported inside the live window.
+SELECT latest.device_id,
+       latest.recorded_at,
+       latest.temperature_c,
+       latest.relative_humidity_pct,
+       latest.pressure_hpa
+FROM (
+    SELECT DISTINCT ON (r.device_id)
+        r.device_id,
+        r.recorded_at,
+        r.temperature_c,
+        r.relative_humidity_pct,
+        r.pressure_hpa
+    FROM weather_readings r
+    JOIN devices d ON d.id = r.device_id
+    WHERE d.status = 'active'
+    ORDER BY r.device_id, r.recorded_at DESC
+) AS latest
+WHERE latest.recorded_at >= sqlc.arg('since')::timestamptz
+ORDER BY latest.recorded_at DESC;
+
+-- name: GetHourlyStationSummaries :many
+-- Stage one of the two-stage mean: one row per (local-hour bucket, station).
+-- date_trunc runs on the STATION_TZ wall clock so bucket edges are local hours;
+-- the result is converted back to timestamptz. The handler averages the
+-- per-station means (stage two) so a chatty station cannot outvote a quiet one.
+SELECT (date_trunc('hour', r.recorded_at AT TIME ZONE sqlc.arg('tz')::text) AT TIME ZONE sqlc.arg('tz')::text)::timestamptz AS bucket_start,
+       r.device_id,
+       avg(r.temperature_c)::double precision AS temperature_mean,
+       min(r.temperature_c)::double precision AS temperature_min,
+       max(r.temperature_c)::double precision AS temperature_max,
+       avg(r.relative_humidity_pct)::double precision AS humidity_mean,
+       min(r.relative_humidity_pct)::double precision AS humidity_min,
+       max(r.relative_humidity_pct)::double precision AS humidity_max,
+       avg(r.pressure_hpa)::double precision AS pressure_mean,
+       min(r.pressure_hpa)::double precision AS pressure_min,
+       max(r.pressure_hpa)::double precision AS pressure_max,
+       count(*)::bigint AS samples
+FROM weather_readings r
+JOIN devices d ON d.id = r.device_id
+WHERE d.status = 'active'
+  AND r.recorded_at >= sqlc.arg('from_time')::timestamptz
+  AND r.recorded_at < sqlc.arg('to_time')::timestamptz
+GROUP BY 1, 2
+ORDER BY 1 ASC, 2 ASC;
+
+-- name: GetDailyStationSummaries :many
+-- Same shape as GetHourlyStationSummaries with local-day buckets.
+SELECT (date_trunc('day', r.recorded_at AT TIME ZONE sqlc.arg('tz')::text) AT TIME ZONE sqlc.arg('tz')::text)::timestamptz AS bucket_start,
+       r.device_id,
+       avg(r.temperature_c)::double precision AS temperature_mean,
+       min(r.temperature_c)::double precision AS temperature_min,
+       max(r.temperature_c)::double precision AS temperature_max,
+       avg(r.relative_humidity_pct)::double precision AS humidity_mean,
+       min(r.relative_humidity_pct)::double precision AS humidity_min,
+       max(r.relative_humidity_pct)::double precision AS humidity_max,
+       avg(r.pressure_hpa)::double precision AS pressure_mean,
+       min(r.pressure_hpa)::double precision AS pressure_min,
+       max(r.pressure_hpa)::double precision AS pressure_max,
+       count(*)::bigint AS samples
+FROM weather_readings r
+JOIN devices d ON d.id = r.device_id
+WHERE d.status = 'active'
+  AND r.recorded_at >= sqlc.arg('from_time')::timestamptz
+  AND r.recorded_at < sqlc.arg('to_time')::timestamptz
+GROUP BY 1, 2
+ORDER BY 1 ASC, 2 ASC;

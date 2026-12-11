@@ -68,6 +68,80 @@
           },
           "payload": { "type": "object" }
         }
+      },
+      "PublicNetwork": {
+        "type": "object",
+        "description": "Fixed network context. Nothing here is derived from an individual device.",
+        "properties": {
+          "name": { "type": "string" },
+          "stations": { "type": "integer", "description": "Devices with status = active" },
+          "stations_reporting": { "type": "integer", "description": "Stations with a reading inside PUBLIC_LIVE_WINDOW" },
+          "sensors": { "type": "array", "items": { "type": "string" } },
+          "cadence_minutes": { "type": "integer" },
+          "timezone": { "type": "string", "description": "STATION_TZ, the zone daily buckets are cut in" }
+        }
+      },
+      "PublicStat": {
+        "type": "object",
+        "description": "Mean/min/max across stations (one value per station).",
+        "properties": {
+          "mean": { "type": "number" },
+          "min": { "type": "number" },
+          "max": { "type": "number" }
+        }
+      },
+      "PublicCurrent": {
+        "type": "object",
+        "description": "Live snapshot. The stat fields and recorded_at are omitted when no station is reporting, so a stale payload never carries misleading zeroes.",
+        "properties": {
+          "recorded_at": { "type": "string", "format": "date-time", "description": "Newest reading time used" },
+          "temperature_c": { "$ref": "#/components/schemas/PublicStat" },
+          "relative_humidity_pct": { "$ref": "#/components/schemas/PublicStat" },
+          "pressure_hpa": { "$ref": "#/components/schemas/PublicStat" },
+          "stations": { "type": "integer" }
+        }
+      },
+      "PublicCurrentResponse": {
+        "type": "object",
+        "properties": {
+          "network": { "$ref": "#/components/schemas/PublicNetwork" },
+          "current": { "$ref": "#/components/schemas/PublicCurrent" },
+          "observing_since": { "type": "string", "format": "date-time", "nullable": true, "description": "Oldest stored reading, omitted when none" },
+          "stale": { "type": "boolean", "description": "True when no station reported inside the live window" },
+          "generated_at": { "type": "string", "format": "date-time" }
+        }
+      },
+      "PublicBucketStat": {
+        "type": "object",
+        "description": "mean is the mean of the per-station means (a station counts once however often it samples); min and max are the extremes over the bucket's raw readings.",
+        "properties": {
+          "mean": { "type": "number" },
+          "min": { "type": "number" },
+          "max": { "type": "number" }
+        }
+      },
+      "PublicBucket": {
+        "type": "object",
+        "properties": {
+          "start": { "type": "string", "format": "date-time", "description": "Bucket edge expressed in STATION_TZ" },
+          "stations": { "type": "integer", "description": "Distinct stations in the bucket" },
+          "samples": { "type": "integer", "description": "Raw readings in the bucket" },
+          "temperature": { "$ref": "#/components/schemas/PublicBucketStat" },
+          "humidity": { "$ref": "#/components/schemas/PublicBucketStat" },
+          "pressure": { "$ref": "#/components/schemas/PublicBucketStat" }
+        }
+      },
+      "PublicReadingsResponse": {
+        "type": "object",
+        "properties": {
+          "range": { "type": "string", "enum": ["day", "week", "month"] },
+          "resolution": { "type": "string", "enum": ["hourly", "daily"] },
+          "timezone": { "type": "string" },
+          "from": { "type": "string", "format": "date-time" },
+          "to": { "type": "string", "format": "date-time" },
+          "generated_at": { "type": "string", "format": "date-time" },
+          "buckets": { "type": "array", "items": { "$ref": "#/components/schemas/PublicBucket" } }
+        }
       }
     }
   },
@@ -222,6 +296,101 @@
         "responses": {
           "202": { "description": "Command accepted" },
           "503": { "description": "Device offline" }
+        }
+      }
+    },
+    "/api/v1/public/current": {
+      "get": {
+        "security": [],
+        "tags": ["public"],
+        "summary": "Network-wide current conditions",
+        "description": "Unauthenticated and aggregated across every device with status = active. Each reporting station contributes exactly one value (its newest reading inside PUBLIC_LIVE_WINDOW); mean/min/max are computed across those per-station values. No device id, name, ip, ssid or key appears in the payload. Sends Cache-Control: public, max-age=60 and a weak ETag derived from the newest reading time; repeat the request with If-None-Match to get 304.",
+        "responses": {
+          "200": {
+            "description": "Snapshot; stale is true when no station reported inside the live window",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/PublicCurrentResponse" }
+              }
+            }
+          },
+          "304": { "description": "Not modified (If-None-Match matched)" },
+          "400": {
+            "description": "STATION_TZ is not a resolvable time zone",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ErrorResponse" }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limit exceeded (120 requests per minute per IP)",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ErrorResponse" }
+              }
+            }
+          },
+          "503": {
+            "description": "No active stations, or no readings stored yet",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ErrorResponse" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/public/readings": {
+      "get": {
+        "security": [],
+        "tags": ["public"],
+        "summary": "Bucketed network history",
+        "description": "Unauthenticated and aggregated across every device with status = active. Buckets are cut on the STATION_TZ wall clock: day returns 24 hourly buckets, week 7 local days and month 30 local days. Per bucket the mean is the mean of the per-station means, min/max are the extremes over the bucket's raw readings, samples counts raw readings and stations counts distinct stations. Empty buckets are omitted and no device identifiers are returned.",
+        "parameters": [
+          {
+            "name": "range",
+            "in": "query",
+            "required": false,
+            "description": "Window to aggregate; defaults to week",
+            "schema": { "type": "string", "enum": ["day", "week", "month"], "default": "week" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Buckets, oldest first",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/PublicReadingsResponse" }
+              }
+            }
+          },
+          "304": { "description": "Not modified (If-None-Match matched)" },
+          "400": {
+            "description": "Invalid range, or STATION_TZ is not a resolvable time zone",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ErrorResponse" }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limit exceeded (120 requests per minute per IP)",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ErrorResponse" }
+              }
+            }
+          },
+          "503": {
+            "description": "No active stations, or no readings stored yet",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ErrorResponse" }
+              }
+            }
+          }
         }
       }
     }
