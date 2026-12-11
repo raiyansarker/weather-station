@@ -1,20 +1,24 @@
 package public
 
 import (
+	"time"
+
 	"github.com/gofiber/fiber/v2"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/raiyan/weather-station/api/models"
 )
 
-// GetCurrent reports the network's live conditions.
+// GetCurrent reports the network's live conditions, judged per metric.
 //
-// Each active station contributes exactly one value: its own newest reading,
-// kept only when it landed inside PUBLIC_LIVE_WINDOW. The published mean/min/max
-// are computed across those per-station values, never across raw rows, so a
-// station reporting every minute cannot outvote one reporting hourly.
+// Each metric is summarised across the stations that currently have a valid
+// value *for that metric*: temperature, humidity and pressure can each come from
+// a different set of stations and a different timestamp. A metric nobody can
+// measure right now is an explicit JSON null rather than an omitted key or a
+// zero, and a station with a dead barometer still counts for temperature and
+// humidity.
 //
-//	200 snapshot (stale=true when no station is inside the live window)
+//	200 snapshot (stale=true when no metric has any live value)
 //	304 If-None-Match matched
 //	400 STATION_TZ is not a resolvable zone
 //	503 no active stations, or no reading has ever been stored
@@ -51,41 +55,53 @@ func (h *Handler) GetCurrent(c *fiber.Ctx) error {
 	if err != nil {
 		return h.internalError(c, "Failed to read latest observations")
 	}
-	// The query already returns each station's newest *plausible* reading; drop
-	// anything implausible anyway so a sentinel can never reach the aggregates
-	// and a station with only a sentinel is not counted as reporting.
-	rows = plausibleReadings(filterLive(rows, cutoff))
+	// The query already picks each metric's newest plausible value inside the
+	// window; re-apply both rules per metric so a regression there cannot leak a
+	// sentinel or a stale value into the aggregate.
+	readings := make([]latestReading, 0, len(rows))
+	for _, reading := range latestReadings(rows) {
+		reading = reading.plausible().liveWindow(cutoff)
+		if reading.anyValid() {
+			readings = append(readings, reading)
+		}
+	}
 
 	resp := models.PublicCurrentResponse{
-		Network:     h.network(int(stations), len(rows)),
-		Current:     models.PublicCurrent{Stations: len(rows)},
-		Stale:       len(rows) == 0,
+		Network:     h.network(int(stations), len(readings)),
+		Stale:       len(readings) == 0,
 		GeneratedAt: now.UTC(),
+		Current: models.PublicCurrent{
+			TemperatureC:        aggregateMetric(readings, func(r latestReading) metricReading { return r.Temperature }),
+			RelativeHumidityPct: aggregateMetric(readings, func(r latestReading) metricReading { return r.Humidity }),
+			PressureHpa:         aggregateMetric(readings, func(r latestReading) metricReading { return r.Pressure }),
+		},
 	}
 	if observingSince.Valid {
 		t := observingSince.Time.UTC()
 		resp.ObservingSince = &t
 	}
-
-	newest := newestReading(rows)
-	if newest != nil {
-		temps := make([]float64, len(rows))
-		humidities := make([]float64, len(rows))
-		pressures := make([]float64, len(rows))
-		for i, r := range rows {
-			temps[i] = r.TemperatureC
-			humidities[i] = r.RelativeHumidityPct
-			pressures[i] = r.PressureHpa
-		}
-		temperature := aggregateStat(temps)
-		humidity := aggregateStat(humidities)
-		pressure := aggregateStat(pressures)
-		recordedAt := newest.UTC()
-		resp.Current.RecordedAt = &recordedAt
-		resp.Current.TemperatureC = &temperature
-		resp.Current.RelativeHumidityPct = &humidity
-		resp.Current.PressureHpa = &pressure
+	if newest, ok := newestReading(readings); ok {
+		t := newest.UTC()
+		resp.Current.RecordedAt = &t
 	}
 
-	return h.writeJSON(c, cacheKeyCurrent, etagFor("current", "", newest), now, resp)
+	return h.writeJSON(c, cacheKeyCurrent, etagFor("current", "", resp.Current.RecordedAt), now, resp)
+}
+
+// newestReading is the newest timestamp among the metrics that actually
+// contributed, which is what the ETag and current.recorded_at are derived from.
+func newestReading(readings []latestReading) (time.Time, bool) {
+	var newest time.Time
+	found := false
+	for _, r := range readings {
+		t, ok := r.newest()
+		if !ok {
+			continue
+		}
+		if !found || t.After(newest) {
+			newest = t
+			found = true
+		}
+	}
+	return newest, found
 }
