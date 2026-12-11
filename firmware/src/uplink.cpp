@@ -73,6 +73,7 @@ const unsigned long PING_STALE_MS = 60000;
 
 unsigned long lastTelemetryMs = 0;
 unsigned long lastStatusMs = 0;
+bool warnedNoSensors = false;  // one Serial line per state change
 unsigned long sensorsEveryMs = 60000;
 unsigned long internalEveryMs = 60000;
 
@@ -96,6 +97,20 @@ void sendLog(const char *level, const char *source, const char *message, JsonObj
 
 void sendTelemetry() {
     if (!cfg->sensorsEnabled) return;
+
+    // No real readings, no frame: the API stores missing fields as 0, so a
+    // synthetic value would be saved as if it had been measured.
+    if (!readingsAllReal()) {
+        if (!warnedNoSensors) {
+            warnedNoSensors = true;
+            Serial.printf("telemetry: held back, no real sensor readings yet\n");
+        }
+        return;
+    }
+    if (warnedNoSensors) {
+        warnedNoSensors = false;
+        Serial.printf("telemetry: sending, sensors are live\n");
+    }
 
     // Straight from the AHT20 / BMP280 cache in readings.cpp.
     JsonDocument doc;

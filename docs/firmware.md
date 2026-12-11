@@ -171,11 +171,13 @@ The station reads an AHT20 + BMP280 breakout: temperature and humidity from the 
 
 `readings.cpp` caches the values and refreshes them at most every `SENSOR_READ_MS = 2000` ms; the getters the screens and the telemetry path use never touch the bus. A field whose sensor never answered keeps showing the synthetic curve from `millis()`, so a board with nothing fitted still shows something plausible, and a sensor that answered once then fails keeps its last good value instead of jumping to the curve. `setup()` logs what was found: `sensors: aht20=ok bmp280=missing`.
 
+The synthetic curve is panel-only. `readingsAllReal()` is true only when all three values came from the hardware and the newest fully real read is younger than `SENSOR_STALE_MS = 15000` ms, and `sendTelemetry` returns early otherwise: the API stores a missing field as `0`, so a synthesized number would be persisted as if it had been measured. The Serial log says `telemetry: held back, no real sensor readings yet` and `telemetry: sending, sensors are live` on the transitions.
+
 No light sensor is fitted, so `light_level` is always `0`.
 
 ## Telemetry content
 
-`sendTelemetry` in `uplink.cpp` sends the cached sensor readings from `readings.cpp`, rounded to one decimal. `status` fields are real device properties (`WiFi.RSSI()`, `ESP.getFreeHeap()`, `millis()`, `WiFi.localIP()`, configured SSID) plus the constant firmware version.
+`sendTelemetry` in `uplink.cpp` sends the cached sensor readings from `readings.cpp`, rounded to one decimal, and only while `readingsAllReal()` holds. `status` fields are real device properties (`WiFi.RSSI()`, `ESP.getFreeHeap()`, `millis()`, `WiFi.localIP()`, configured SSID) plus the constant firmware version.
 
 Telemetry frames carry no `recorded_at`, and the firmware has no NTP client and no RTC use. All persistence timestamps are assigned by the API.
 

@@ -29,6 +29,10 @@ bool bmpOk = false;
 // keeps the bus and the display loop free.
 constexpr unsigned long SENSOR_READ_MS = 2000;
 
+// A real value older than this is no longer a measurement of now, so telemetry
+// stops using it.
+constexpr unsigned long SENSOR_STALE_MS = 15000;
+
 unsigned long lastRead = 0;
 bool haveRead = false;
 
@@ -37,6 +41,7 @@ bool haveRead = false;
 bool haveRealT = false;
 bool haveRealH = false;
 bool haveRealP = false;
+unsigned long lastRealMs = 0;  // last read where all three came from hardware
 
 // Cached, so the getters below are cheap and never block on the bus.
 float tempC = 23.5f;
@@ -82,6 +87,8 @@ void sensorsUpdate() {
     float h = haveRealH ? humPct : sh;
     float p = haveRealP ? presHpa : sp;
 
+    bool gotT = false, gotH = false, gotP = false;  // from this read only
+
     if (ahtOk) {
         sensors_event_t humidity, temp;
         if (aht.getEvent(&humidity, &temp)) {
@@ -89,6 +96,7 @@ void sensorsUpdate() {
             h = humidity.relative_humidity;
             haveRealT = true;
             haveRealH = true;
+            gotT = gotH = true;
         }
     } else if (bmpOk) {
         // The BMP280 is compensated internally with its own temperature, so it
@@ -97,6 +105,7 @@ void sensorsUpdate() {
         if (!isnan(bt)) {
             t = bt;
             haveRealT = true;
+            gotT = true;
         }
     }
 
@@ -105,6 +114,7 @@ void sensorsUpdate() {
         if (!isnan(bp) && bp > 0.0f) {
             p = bp;
             haveRealP = true;
+            gotP = true;
         }
     }
 
@@ -118,6 +128,12 @@ void sensorsUpdate() {
     tempC = t;
     humPct = h;
     presHpa = p;
+    if (gotT && gotH && gotP) lastRealMs = millis();  // this read was fully real
+}
+
+bool readingsAllReal() {
+    return haveRealT && haveRealH && haveRealP &&
+           millis() - lastRealMs <= SENSOR_STALE_MS;
 }
 
 float sensorsTemperatureC() { return tempC; }
