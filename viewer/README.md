@@ -3,10 +3,14 @@
 The page on the wall: what the station network is reading right now, and what it read
 over the last month. Mobile-first, app-shaped.
 
+Bun is the only package manager here: `bun.lock` is the lockfile and npm/yarn/pnpm
+lockfiles are ignored on purpose.
+
 ```bash
-npm run dev     # http://localhost:3000
-npm run build   # tsc -b && vite build
-npm run lint    # oxlint
+bun install     # once
+bun run dev     # http://localhost:3000
+bun run build   # tsc -b && vite build
+bun run lint    # oxlint
 ```
 
 ## What it shows

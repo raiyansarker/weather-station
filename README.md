@@ -41,6 +41,9 @@ flowchart LR
 # API (needs ADMIN_MASTER_PASSWORD and a reachable Postgres)
 cd api && go run .
 
+# Public viewer (bun only)
+cd viewer && bun install && bun run dev
+
 # Admin panel
 cd admin && npm install && npm run dev
 
