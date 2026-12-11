@@ -75,7 +75,7 @@
         "properties": {
           "name": { "type": "string" },
           "stations": { "type": "integer", "description": "Devices with status = active" },
-          "stations_reporting": { "type": "integer", "description": "Stations with a reading inside PUBLIC_LIVE_WINDOW" },
+          "stations_reporting": { "type": "integer", "description": "Stations with a valid, plausible reading inside PUBLIC_LIVE_WINDOW" },
           "sensors": { "type": "array", "items": { "type": "string" } },
           "cadence_minutes": { "type": "integer" },
           "timezone": { "type": "string", "description": "STATION_TZ, the zone daily buckets are cut in" }
@@ -113,7 +113,7 @@
       },
       "PublicBucketStat": {
         "type": "object",
-        "description": "mean is the mean of the per-station means (a station counts once however often it samples); min and max are the extremes over the bucket's raw readings.",
+        "description": "mean is the mean of the per-station means (a station counts once however often it samples); min and max are the extremes over the bucket's valid raw readings. Implausible readings (temperature outside -40..60 C, humidity at or below 0 or above 100 %, pressure outside 800..1100 hPa) never enter any of the three.",
         "properties": {
           "mean": { "type": "number" },
           "min": { "type": "number" },
@@ -124,8 +124,9 @@
         "type": "object",
         "properties": {
           "start": { "type": "string", "format": "date-time", "description": "Bucket edge expressed in STATION_TZ" },
-          "stations": { "type": "integer", "description": "Distinct stations in the bucket" },
-          "samples": { "type": "integer", "description": "Raw readings in the bucket" },
+          "stations": { "type": "integer", "description": "Distinct stations with at least one valid reading in the bucket" },
+          "samples": { "type": "integer", "description": "Readings actually aggregated" },
+          "rejected": { "type": "integer", "description": "Readings dropped as implausible in this bucket. samples and rejected both cover only stations with at least one valid reading here" },
           "temperature": { "$ref": "#/components/schemas/PublicBucketStat" },
           "humidity": { "$ref": "#/components/schemas/PublicBucketStat" },
           "pressure": { "$ref": "#/components/schemas/PublicBucketStat" }
@@ -238,7 +239,7 @@
     "/api/v1/admin/devices/{id}/weather/live": {
       "get": {
         "tags": ["admin"],
-        "summary": "Latest reading for device",
+        "summary": "Latest reading for device (raw row, sentinels included)",
         "parameters": [
           { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }
         ],
@@ -257,7 +258,7 @@
     "/api/v1/admin/devices/{id}/weather/history": {
       "get": {
         "tags": ["admin"],
-        "summary": "History for device",
+        "summary": "History for device (raw rows, sentinels included)",
         "parameters": [
           { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } },
           { "name": "from", "in": "query", "required": true, "schema": { "type": "string", "format": "date-time" } },
@@ -304,7 +305,7 @@
         "security": [],
         "tags": ["public"],
         "summary": "Network-wide current conditions",
-        "description": "Unauthenticated and aggregated across every device with status = active. Each reporting station contributes exactly one value (its newest reading inside PUBLIC_LIVE_WINDOW); mean/min/max are computed across those per-station values. No device id, name, ip, ssid or key appears in the payload. Sends Cache-Control: public, max-age=60 and a weak ETag derived from the newest reading time; repeat the request with If-None-Match to get 304.",
+        "description": "Unauthenticated and aggregated across every device with status = active. Each reporting station contributes exactly one value: its newest *plausible* reading inside PUBLIC_LIVE_WINDOW, skipping implausible frames (temperature outside -40..60 C, humidity at or below 0 or above 100 %, pressure outside 800..1100 hPa) and falling back to the station's previous valid reading. mean/min/max are computed across those per-station values. No device id, name, ip, ssid or key appears in the payload. Sends Cache-Control: public, max-age=60 and a weak ETag derived from the newest reading time; repeat the request with If-None-Match to get 304.",
         "responses": {
           "200": {
             "description": "Snapshot; stale is true when no station reported inside the live window",
@@ -347,7 +348,7 @@
         "security": [],
         "tags": ["public"],
         "summary": "Bucketed network history",
-        "description": "Unauthenticated and aggregated across every device with status = active. Buckets are cut on the STATION_TZ wall clock: day returns 24 hourly buckets, week 7 local days and month 30 local days. Per bucket the mean is the mean of the per-station means, min/max are the extremes over the bucket's raw readings, samples counts raw readings and stations counts distinct stations. Empty buckets are omitted and no device identifiers are returned.",
+        "description": "Unauthenticated and aggregated across every device with status = active. Buckets are cut on the STATION_TZ wall clock: day returns 24 hourly buckets, week 7 local days and month 30 local days. Implausible readings (temperature outside -40..60 C, humidity at or below 0 or above 100 %, pressure outside 800..1100 hPa) are dropped before aggregating: they never touch mean/min/max and are only reported in rejected. A station with no valid reading in a bucket contributes no row there, and a bucket with no valid reading at all is omitted. Per bucket the mean is the mean of the per-station means and min/max are the extremes over the valid raw readings. No device identifiers are returned.",
         "parameters": [
           {
             "name": "range",

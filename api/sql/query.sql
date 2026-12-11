@@ -199,26 +199,45 @@ WHERE d.status = 'active'
   AND r.recorded_at < sqlc.arg('to_time')::timestamptz;
 
 -- name: GetLatestReadingsPerActiveDevice :many
--- DISTINCT ON picks each active station's own newest reading; the outer filter
--- then drops stations that have not reported inside the live window.
+-- DISTINCT ON picks each active station's own newest *plausible* reading, so a
+-- read-failure frame can never be the value /current headlines: an invalid
+-- newest frame is skipped and the station's previous valid reading is used.
+-- The outer filter then drops stations that have not reported inside the live
+-- window. Bounds and rationale: see the is_valid predicate below.
+WITH active_readings AS (
+    SELECT r.device_id,
+           r.recorded_at,
+           r.temperature_c,
+           r.relative_humidity_pct,
+           r.pressure_hpa,
+           -- Plausibility bounds for the public API only. AHT20 read failures
+           -- land as -50 °C / 0 %, and a failing BMP280 reports ~620 hPa; such
+           -- rows would otherwise headline /current and poison every bucket.
+           -- Admin endpoints keep returning the raw rows: nothing else filters.
+           (r.temperature_c BETWEEN -40 AND 60
+               AND r.relative_humidity_pct > 0 AND r.relative_humidity_pct <= 100
+               AND r.pressure_hpa BETWEEN 800 AND 1100) AS is_valid
+    FROM weather_readings r
+    JOIN devices d ON d.id = r.device_id
+    WHERE d.status = 'active'
+)
 SELECT latest.device_id,
        latest.recorded_at,
        latest.temperature_c,
        latest.relative_humidity_pct,
        latest.pressure_hpa
 FROM (
-    SELECT DISTINCT ON (r.device_id)
-        r.device_id,
-        r.recorded_at,
-        r.temperature_c,
-        r.relative_humidity_pct,
-        r.pressure_hpa
-    FROM weather_readings r
-    JOIN devices d ON d.id = r.device_id
-    WHERE d.status = 'active'
-    ORDER BY r.device_id, r.recorded_at DESC
+    SELECT DISTINCT ON (a.device_id)
+        a.device_id,
+        a.recorded_at,
+        a.temperature_c,
+        a.relative_humidity_pct,
+        a.pressure_hpa
+    FROM active_readings a
+    WHERE a.is_valid
+      AND a.recorded_at >= sqlc.arg('since')::timestamptz
+    ORDER BY a.device_id, a.recorded_at DESC
 ) AS latest
-WHERE latest.recorded_at >= sqlc.arg('since')::timestamptz
 ORDER BY latest.recorded_at DESC;
 
 -- name: GetHourlyStationSummaries :many
@@ -226,44 +245,86 @@ ORDER BY latest.recorded_at DESC;
 -- date_trunc runs on the STATION_TZ wall clock so bucket edges are local hours;
 -- the result is converted back to timestamptz. The handler averages the
 -- per-station means (stage two) so a chatty station cannot outvote a quiet one.
-SELECT (date_trunc('hour', r.recorded_at AT TIME ZONE sqlc.arg('tz')::text) AT TIME ZONE sqlc.arg('tz')::text)::timestamptz AS bucket_start,
-       r.device_id,
-       avg(r.temperature_c)::double precision AS temperature_mean,
-       min(r.temperature_c)::double precision AS temperature_min,
-       max(r.temperature_c)::double precision AS temperature_max,
-       avg(r.relative_humidity_pct)::double precision AS humidity_mean,
-       min(r.relative_humidity_pct)::double precision AS humidity_min,
-       max(r.relative_humidity_pct)::double precision AS humidity_max,
-       avg(r.pressure_hpa)::double precision AS pressure_mean,
-       min(r.pressure_hpa)::double precision AS pressure_min,
-       max(r.pressure_hpa)::double precision AS pressure_max,
-       count(*)::bigint AS samples
-FROM weather_readings r
-JOIN devices d ON d.id = r.device_id
-WHERE d.status = 'active'
-  AND r.recorded_at >= sqlc.arg('from_time')::timestamptz
-  AND r.recorded_at < sqlc.arg('to_time')::timestamptz
-GROUP BY 1, 2
+--
+-- Implausible readings never enter an aggregate: every avg/min/max carries
+-- FILTER (WHERE is_valid), samples counts only the readings that were summed,
+-- rejected counts the ones dropped, and HAVING removes a station that has
+-- nothing valid left in the bucket so it cannot inflate the station count or
+-- emit NULL stats. Bounds and rationale: see the is_valid predicate below.
+WITH readings AS (
+    SELECT date_trunc('hour', r.recorded_at AT TIME ZONE sqlc.arg('tz')::text) AS bucket_local,
+           r.device_id,
+           r.temperature_c,
+           r.relative_humidity_pct,
+           r.pressure_hpa,
+           -- Plausibility bounds for the public API only. AHT20 read failures
+           -- land as -50 °C / 0 %, and a failing BMP280 reports ~620 hPa; such
+           -- rows would otherwise poison every mean/min/max here. Admin
+           -- endpoints keep returning the raw rows: nothing else filters.
+           (r.temperature_c BETWEEN -40 AND 60
+               AND r.relative_humidity_pct > 0 AND r.relative_humidity_pct <= 100
+               AND r.pressure_hpa BETWEEN 800 AND 1100) AS is_valid
+    FROM weather_readings r
+    JOIN devices d ON d.id = r.device_id
+    WHERE d.status = 'active'
+      AND r.recorded_at >= sqlc.arg('from_time')::timestamptz
+      AND r.recorded_at < sqlc.arg('to_time')::timestamptz
+)
+SELECT (bucket_local AT TIME ZONE sqlc.arg('tz')::text)::timestamptz AS bucket_start,
+       device_id,
+       (avg(temperature_c) FILTER (WHERE is_valid))::double precision AS temperature_mean,
+       (min(temperature_c) FILTER (WHERE is_valid))::double precision AS temperature_min,
+       (max(temperature_c) FILTER (WHERE is_valid))::double precision AS temperature_max,
+       (avg(relative_humidity_pct) FILTER (WHERE is_valid))::double precision AS humidity_mean,
+       (min(relative_humidity_pct) FILTER (WHERE is_valid))::double precision AS humidity_min,
+       (max(relative_humidity_pct) FILTER (WHERE is_valid))::double precision AS humidity_max,
+       (avg(pressure_hpa) FILTER (WHERE is_valid))::double precision AS pressure_mean,
+       (min(pressure_hpa) FILTER (WHERE is_valid))::double precision AS pressure_min,
+       (max(pressure_hpa) FILTER (WHERE is_valid))::double precision AS pressure_max,
+       count(*) FILTER (WHERE is_valid) AS samples,
+       count(*) FILTER (WHERE NOT is_valid) AS rejected
+FROM readings
+GROUP BY bucket_local, device_id
+HAVING count(*) FILTER (WHERE is_valid) > 0
 ORDER BY 1 ASC, 2 ASC;
 
 -- name: GetDailyStationSummaries :many
--- Same shape as GetHourlyStationSummaries with local-day buckets.
-SELECT (date_trunc('day', r.recorded_at AT TIME ZONE sqlc.arg('tz')::text) AT TIME ZONE sqlc.arg('tz')::text)::timestamptz AS bucket_start,
-       r.device_id,
-       avg(r.temperature_c)::double precision AS temperature_mean,
-       min(r.temperature_c)::double precision AS temperature_min,
-       max(r.temperature_c)::double precision AS temperature_max,
-       avg(r.relative_humidity_pct)::double precision AS humidity_mean,
-       min(r.relative_humidity_pct)::double precision AS humidity_min,
-       max(r.relative_humidity_pct)::double precision AS humidity_max,
-       avg(r.pressure_hpa)::double precision AS pressure_mean,
-       min(r.pressure_hpa)::double precision AS pressure_min,
-       max(r.pressure_hpa)::double precision AS pressure_max,
-       count(*)::bigint AS samples
-FROM weather_readings r
-JOIN devices d ON d.id = r.device_id
-WHERE d.status = 'active'
-  AND r.recorded_at >= sqlc.arg('from_time')::timestamptz
-  AND r.recorded_at < sqlc.arg('to_time')::timestamptz
-GROUP BY 1, 2
+-- Same shape as GetHourlyStationSummaries with local-day buckets: implied rows
+-- only, FILTER (WHERE is_valid) on every aggregate, HAVING drops stations with
+-- nothing valid, and rejected counts the dropped readings.
+WITH readings AS (
+    SELECT date_trunc('day', r.recorded_at AT TIME ZONE sqlc.arg('tz')::text) AS bucket_local,
+           r.device_id,
+           r.temperature_c,
+           r.relative_humidity_pct,
+           r.pressure_hpa,
+           -- Plausibility bounds for the public API only. AHT20 read failures
+           -- land as -50 °C / 0 %, and a failing BMP280 reports ~620 hPa; such
+           -- rows would otherwise poison every mean/min/max here. Admin
+           -- endpoints keep returning the raw rows: nothing else filters.
+           (r.temperature_c BETWEEN -40 AND 60
+               AND r.relative_humidity_pct > 0 AND r.relative_humidity_pct <= 100
+               AND r.pressure_hpa BETWEEN 800 AND 1100) AS is_valid
+    FROM weather_readings r
+    JOIN devices d ON d.id = r.device_id
+    WHERE d.status = 'active'
+      AND r.recorded_at >= sqlc.arg('from_time')::timestamptz
+      AND r.recorded_at < sqlc.arg('to_time')::timestamptz
+)
+SELECT (bucket_local AT TIME ZONE sqlc.arg('tz')::text)::timestamptz AS bucket_start,
+       device_id,
+       (avg(temperature_c) FILTER (WHERE is_valid))::double precision AS temperature_mean,
+       (min(temperature_c) FILTER (WHERE is_valid))::double precision AS temperature_min,
+       (max(temperature_c) FILTER (WHERE is_valid))::double precision AS temperature_max,
+       (avg(relative_humidity_pct) FILTER (WHERE is_valid))::double precision AS humidity_mean,
+       (min(relative_humidity_pct) FILTER (WHERE is_valid))::double precision AS humidity_min,
+       (max(relative_humidity_pct) FILTER (WHERE is_valid))::double precision AS humidity_max,
+       (avg(pressure_hpa) FILTER (WHERE is_valid))::double precision AS pressure_mean,
+       (min(pressure_hpa) FILTER (WHERE is_valid))::double precision AS pressure_min,
+       (max(pressure_hpa) FILTER (WHERE is_valid))::double precision AS pressure_max,
+       count(*) FILTER (WHERE is_valid) AS samples,
+       count(*) FILTER (WHERE NOT is_valid) AS rejected
+FROM readings
+GROUP BY bucket_local, device_id
+HAVING count(*) FILTER (WHERE is_valid) > 0
 ORDER BY 1 ASC, 2 ASC;

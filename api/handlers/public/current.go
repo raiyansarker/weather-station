@@ -51,7 +51,10 @@ func (h *Handler) GetCurrent(c *fiber.Ctx) error {
 	if err != nil {
 		return h.internalError(c, "Failed to read latest observations")
 	}
-	rows = filterLive(rows, cutoff)
+	// The query already returns each station's newest *plausible* reading; drop
+	// anything implausible anyway so a sentinel can never reach the aggregates
+	// and a station with only a sentinel is not counted as reporting.
+	rows = plausibleReadings(filterLive(rows, cutoff))
 
 	resp := models.PublicCurrentResponse{
 		Network:     h.network(int(stations), len(rows)),

@@ -41,13 +41,13 @@ func latestRow(deviceID string, at time.Time, temperature, humidity, pressure fl
 
 // summaryRow is shaped like database.GetHourlyStationSummariesRow and
 // database.GetDailyStationSummariesRow.
-func summaryRow(start time.Time, deviceID string, temperature, humidity, pressure stationStat, samples int64) []any {
+func summaryRow(start time.Time, deviceID string, temperature, humidity, pressure stationStat, samples, rejected int64) []any {
 	return []any{
 		testTimestamp(start), deviceID,
 		temperature.Mean, temperature.Min, temperature.Max,
 		humidity.Mean, humidity.Min, humidity.Max,
 		pressure.Mean, pressure.Min, pressure.Max,
-		samples,
+		samples, rejected,
 	}
 }
 
@@ -319,11 +319,11 @@ func TestGetReadingsTwoStageMean(t *testing.T) {
 			summaryRow(dayStart, "station-a",
 				stationStat{Mean: 20, Min: 18, Max: 22},
 				stationStat{Mean: 60, Min: 55, Max: 65},
-				stationStat{Mean: 1010, Min: 1009, Max: 1011}, 72),
+				stationStat{Mean: 1010, Min: 1009, Max: 1011}, 72, 0),
 			summaryRow(dayStart, "station-b",
 				stationStat{Mean: 30, Min: 26, Max: 34},
 				stationStat{Mean: 80, Min: 70, Max: 90},
-				stationStat{Mean: 1012, Min: 1011, Max: 1013}, 24),
+				stationStat{Mean: 1012, Min: 1011, Max: 1013}, 24, 0),
 		}},
 		testdb.Handler{Match: matchNewest, Row: []any{testTimestamp(testNow.Add(-time.Hour))}},
 	)
@@ -376,11 +376,11 @@ func TestGetReadingsDayUsesHourlyBuckets(t *testing.T) {
 			summaryRow(hourStart, "station-a",
 				stationStat{Mean: 20, Min: 18, Max: 22},
 				stationStat{Mean: 60, Min: 55, Max: 65},
-				stationStat{Mean: 1010, Min: 1009, Max: 1011}, 72),
+				stationStat{Mean: 1010, Min: 1009, Max: 1011}, 72, 0),
 			summaryRow(hourStart, "station-b",
 				stationStat{Mean: 30, Min: 26, Max: 34},
 				stationStat{Mean: 80, Min: 70, Max: 90},
-				stationStat{Mean: 1012, Min: 1011, Max: 1013}, 24),
+				stationStat{Mean: 1012, Min: 1011, Max: 1013}, 24, 0),
 		}},
 		testdb.Handler{Match: matchNewest, Row: []any{testTimestamp(testNow.Add(-time.Minute))}},
 	)
@@ -475,4 +475,148 @@ func TestGetReadingsInvalidTimezone(t *testing.T) {
 		t.Fatalf("status = %d, want 400", status)
 	}
 	assertErrorBody(t, body, fiber.StatusBadRequest)
+}
+
+// TestGetReadingsReportsRejectedReadings pins the wiring of the two counters:
+// readings dropped as implausible land in rejected, and samples only counts what
+// was aggregated, so samples+rejected is the raw reading count of the bucket.
+func TestGetReadingsReportsRejectedReadings(t *testing.T) {
+	dayStart := time.Date(2026, 10, 9, 18, 0, 0, 0, time.UTC)
+	db := testdb.New(
+		testdb.Handler{Match: matchCountActive, Row: []any{int64(2)}},
+		testdb.Handler{Match: matchDaily, Rows: [][]any{
+			// Station A dropped two read-failure frames before aggregating.
+			summaryRow(dayStart, "station-a",
+				stationStat{Mean: 20, Min: 18, Max: 22},
+				stationStat{Mean: 60, Min: 55, Max: 65},
+				stationStat{Mean: 1010, Min: 1009, Max: 1011}, 70, 2),
+			summaryRow(dayStart, "station-b",
+				stationStat{Mean: 30, Min: 26, Max: 34},
+				stationStat{Mean: 80, Min: 70, Max: 90},
+				stationStat{Mean: 1012, Min: 1011, Max: 1013}, 24, 0),
+		}},
+		testdb.Handler{Match: matchNewest, Row: []any{testTimestamp(testNow.Add(-time.Hour))}},
+	)
+	status, _, body := get(t, newTestApp(newTestHandler(db, testNow)), "/api/v1/public/readings?range=week", nil)
+	if status != fiber.StatusOK {
+		t.Fatalf("status = %d, want 200 (body %s)", status, body)
+	}
+
+	buckets := decodeReadings(t, body).Buckets
+	if len(buckets) != 1 {
+		t.Fatalf("buckets = %d, want 1", len(buckets))
+	}
+	b := buckets[0]
+	if b.Samples != 94 || b.Rejected != 2 {
+		t.Fatalf("samples/rejected = %d/%d, want 94/2", b.Samples, b.Rejected)
+	}
+	if b.Stations != 2 || b.Temperature.Mean != 25 {
+		t.Fatalf("bucket = %+v, want 2 stations and mean-of-means 25", b)
+	}
+}
+
+// TestGetReadingsOmitsStationWithOnlyInvalidReadings covers the SQL HAVING: a
+// station whose whole bucket is implausible returns no row, so it is not counted
+// in stations even though more devices are active.
+func TestGetReadingsOmitsStationWithOnlyInvalidReadings(t *testing.T) {
+	dayStart := time.Date(2026, 10, 9, 18, 0, 0, 0, time.UTC)
+	db := testdb.New(
+		// Three active devices, but the third had nothing valid in the bucket and
+		// therefore produced no station row at all.
+		testdb.Handler{Match: matchCountActive, Row: []any{int64(3)}},
+		testdb.Handler{Match: matchDaily, Rows: [][]any{
+			summaryRow(dayStart, "station-a",
+				stationStat{Mean: 20, Min: 18, Max: 22},
+				stationStat{Mean: 60, Min: 55, Max: 65},
+				stationStat{Mean: 1010, Min: 1009, Max: 1011}, 70, 1),
+			summaryRow(dayStart, "station-b",
+				stationStat{Mean: 30, Min: 26, Max: 34},
+				stationStat{Mean: 80, Min: 70, Max: 90},
+				stationStat{Mean: 1012, Min: 1011, Max: 1013}, 24, 0),
+		}},
+		testdb.Handler{Match: matchNewest, Row: []any{testTimestamp(testNow.Add(-time.Hour))}},
+	)
+	status, _, body := get(t, newTestApp(newTestHandler(db, testNow)), "/api/v1/public/readings?range=week", nil)
+	if status != fiber.StatusOK {
+		t.Fatalf("status = %d, want 200 (body %s)", status, body)
+	}
+
+	buckets := decodeReadings(t, body).Buckets
+	if len(buckets) != 1 {
+		t.Fatalf("buckets = %d, want 1", len(buckets))
+	}
+	if buckets[0].Stations != 2 {
+		t.Fatalf("stations = %d, want 2 of the 3 active devices", buckets[0].Stations)
+	}
+	if buckets[0].Samples != 94 || buckets[0].Rejected != 1 {
+		t.Fatalf("samples/rejected = %d/%d, want 94/1", buckets[0].Samples, buckets[0].Rejected)
+	}
+}
+
+// TestGetCurrentSkipsStationWhoseNewestReadingIsSentinel: a -50 °C / 0 % frame
+// must not headline /current nor count as a reporting station.
+func TestGetCurrentSkipsStationWhoseNewestReadingIsSentinel(t *testing.T) {
+	db := testdb.New(
+		testdb.Handler{Match: matchCountActive, Row: []any{int64(2)}},
+		testdb.Handler{Match: matchObserving, Row: []any{testTimestamp(testNow.Add(-24 * time.Hour))}},
+		testdb.Handler{Match: matchLatest, Rows: [][]any{
+			latestRow("station-a", testNow.Add(-10*time.Minute), 28.2, 66.0, 1010.8),
+			// A read-failure frame as the station's newest row.
+			latestRow("station-b", testNow.Add(-2*time.Minute), -50, 0, 1010.8),
+		}},
+	)
+	status, _, body := get(t, newTestApp(newTestHandler(db, testNow)), "/api/v1/public/current", nil)
+	if status != fiber.StatusOK {
+		t.Fatalf("status = %d, want 200 (body %s)", status, body)
+	}
+
+	resp := decodeCurrent(t, body)
+	if resp.Network.StationsReporting != 1 || resp.Current.Stations != 1 || resp.Stale {
+		t.Fatalf("reporting = %d, stale = %v, want exactly one reporting station",
+			resp.Network.StationsReporting, resp.Stale)
+	}
+	if want := (models.PublicStat{Mean: 28.2, Min: 28.2, Max: 28.2}); *resp.Current.TemperatureC != want {
+		t.Fatalf("temperature = %+v, want only the plausible station's value", *resp.Current.TemperatureC)
+	}
+	if want := (models.PublicStat{Mean: 66, Min: 66, Max: 66}); *resp.Current.RelativeHumidityPct != want {
+		t.Fatalf("humidity = %+v, want no 0 %% in the aggregate", *resp.Current.RelativeHumidityPct)
+	}
+	if !resp.Current.RecordedAt.Equal(testNow.Add(-10 * time.Minute)) {
+		t.Fatalf("recorded_at = %s, want the surviving station's reading time", resp.Current.RecordedAt)
+	}
+}
+
+// TestGetCurrentStaleWhenOnlySentinelsAreLive: with nothing but implausible live
+// readings there is no valid snapshot, so the payload is stale and carries no
+// measurement fields at all.
+func TestGetCurrentStaleWhenOnlySentinelsAreLive(t *testing.T) {
+	db := testdb.New(
+		testdb.Handler{Match: matchCountActive, Row: []any{int64(2)}},
+		testdb.Handler{Match: matchObserving, Row: []any{testTimestamp(testNow.Add(-24 * time.Hour))}},
+		testdb.Handler{Match: matchLatest, Rows: [][]any{
+			latestRow("station-a", testNow.Add(-time.Minute), -50, 0, 1010.8),
+			latestRow("station-b", testNow.Add(-3*time.Minute), 25, 60, 619.8),
+		}},
+	)
+	status, _, body := get(t, newTestApp(newTestHandler(db, testNow)), "/api/v1/public/current", nil)
+	if status != fiber.StatusOK {
+		t.Fatalf("status = %d, want 200 (body %s)", status, body)
+	}
+
+	resp := decodeCurrent(t, body)
+	if !resp.Stale || resp.Current.Stations != 0 || resp.Network.StationsReporting != 0 {
+		t.Fatalf("stale = %v, stations = %d/%d, want a stale empty snapshot",
+			resp.Stale, resp.Current.Stations, resp.Network.StationsReporting)
+	}
+	var raw struct {
+		Current map[string]json.RawMessage `json:"current"`
+	}
+	if err := json.Unmarshal([]byte(body), &raw); err != nil {
+		t.Fatalf("decode raw: %v", err)
+	}
+	for _, key := range []string{"recorded_at", "temperature_c", "relative_humidity_pct", "pressure_hpa"} {
+		if _, present := raw.Current[key]; present {
+			t.Fatalf("stale payload still carries %q: %s", key, body)
+		}
+	}
 }

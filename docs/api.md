@@ -376,10 +376,12 @@ curl -s http://localhost:8000/api/v1/public/current
 | Field | Meaning |
 | --- | --- |
 | `network.stations` | Active device count in the registry |
-| `network.stations_reporting` | Stations that contributed (same as `current.stations`) |
+| `network.stations_reporting` | Stations that contributed a valid reading (same as `current.stations`) |
 | `current.recorded_at` | Newest reading time used, omitted when stale |
 | `observing_since` | `min(recorded_at)` over all `weather_readings`, omitted when the table is empty |
 | `stale` | `true` when `stations_reporting == 0` |
+
+Only plausible readings count here: a station whose newest frame is a read failure is skipped and its previous valid reading is used instead, and a station with nothing valid inside the live window is not counted as reporting (see [Plausibility filter](#plausibility-filter)).
 
 ### GET /api/v1/public/readings
 
@@ -408,6 +410,7 @@ curl -s 'http://localhost:8000/api/v1/public/readings?range=week'
       "start": "2026-10-04T00:00:00+06:00",
       "stations": 2,
       "samples": 47,
+      "rejected": 3,
       "temperature": { "mean": 27.4, "min": 23.8, "max": 31.0 },
       "humidity": { "mean": 72.0, "min": 63.0, "max": 84.0 },
       "pressure": { "mean": 1012.0, "min": 1010.0, "max": 1013.0 }
@@ -416,7 +419,21 @@ curl -s 'http://localhost:8000/api/v1/public/readings?range=week'
 }
 ```
 
-**Values are means of station means.** Per bucket, per station, the station's own mean is computed first; the published `mean` is the average of those per-station means, so a station sampling every 20 minutes does not outvote one sampling hourly. Two stations with means 20 and 30 publish 25 regardless of 72 versus 24 samples — a flat average over rows would publish 22.5. `min`/`max` stay the extremes over the bucket's raw readings (spatial and temporal spread), `samples` is the raw reading count and `stations` the distinct station count. Numbers are rounded to one decimal.
+**Values are means of station means.** Per bucket, per station, the station's own mean is computed first; the published `mean` is the average of those per-station means, so a station sampling every 20 minutes does not outvote one sampling hourly. Two stations with means 20 and 30 publish 25 regardless of 72 versus 24 samples — a flat average over rows would publish 22.5. `min`/`max` stay the extremes over the bucket's valid raw readings (spatial and temporal spread), `samples` counts the readings that were aggregated, `rejected` the ones dropped as implausible and `stations` the distinct station count. Both counts cover only stations that had at least one valid reading in the bucket — a station whose whole bucket is implausible contributes no row at all, so its readings appear in neither. Numbers are rounded to one decimal.
+
+### Plausibility filter
+
+Sensor read failures are stored as ordinary rows, so the public aggregations drop implausible values before averaging. A reading is usable only when all three metrics are inside these bounds:
+
+| Field | Bounds | Why |
+| --- | --- | --- |
+| `temperature_c` | `-40 <= v <= 60` | A failed AHT20 read is stored as `-50` |
+| `relative_humidity_pct` | `0 < v <= 100` | The same failure stores `0`; a true 0 % is not meaningful on this hardware, so the bound is exclusive at 0 |
+| `pressure_hpa` | `800 <= v <= 1100` | A failing BMP280 reports ~`620` |
+
+- Filtered readings are dropped from **every** public aggregate: `/current` never headlines one (a station falls back to its previous valid reading), and in `/readings` they are excluded from `mean`, `min` and `max` and reported only through `rejected`.
+- A bucket in which a station has no valid reading keeps no row for that station, so it does not inflate `stations` and never emits null statistics. A bucket with no valid reading at all is omitted entirely (`buckets` may be shorter than the window).
+- The admin endpoints are untouched: `/api/v1/admin/devices/:id/weather/live` and `/weather/history` still return the raw stored rows, sentinels included, because diagnosing a failing sensor needs them.
 
 ### Caching and conditional requests
 

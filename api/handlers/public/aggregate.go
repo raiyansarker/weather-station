@@ -20,6 +20,37 @@ const (
 	ResolutionDaily  = "daily"
 )
 
+// Plausibility bounds for the public aggregates. They mirror, unchanged, the
+// is_valid predicate in api/sql/query.sql, which is where the real filtering
+// happens; the copies here let /current re-check the rows it receives and let
+// the rule be unit-tested without a database.
+//
+// Why they exist: a failed AHT20 read is stored as -50 °C / 0 %RH and a failing
+// BMP280 reports ~620 hPa. Those sentinels are real rows (the admin API keeps
+// serving them verbatim) but they must never reach a public mean/min/max.
+const (
+	minTemperatureC = -40.0
+	maxTemperatureC = 60.0
+	minPressureHpa  = 800.0
+	maxPressureHpa  = 1100.0
+)
+
+func inTemperatureRange(v float64) bool { return v >= minTemperatureC && v <= maxTemperatureC }
+
+// Humidity is exclusive at 0: the 0 % sentinel of a failed read is not a
+// physically meaningful measurement on this hardware.
+func inHumidityRange(v float64) bool { return v > 0 && v <= 100 }
+
+func inPressureRange(v float64) bool { return v >= minPressureHpa && v <= maxPressureHpa }
+
+// IsPlausibleReading reports whether one reading may be aggregated for the
+// public API. It is the single Go expression of the bounds above.
+func IsPlausibleReading(temperatureC, humidityPct, pressureHpa float64) bool {
+	return inTemperatureRange(temperatureC) &&
+		inHumidityRange(humidityPct) &&
+		inPressureRange(pressureHpa)
+}
+
 // window is a resolved ?range= request: the half-open [From, To) span to query
 // and the bucket size to aggregate it into.
 type window struct {
@@ -65,13 +96,16 @@ type stationStat struct {
 }
 
 // stationBucket is stage one for a whole bucket: one row per station, never per
-// reading. It deliberately carries no station identifier.
+// reading. It deliberately carries no station identifier. Samples counts the
+// readings that were aggregated and Rejected the implausible ones the SQL
+// dropped before aggregating.
 type stationBucket struct {
 	Start       time.Time
 	Temperature stationStat
 	Humidity    stationStat
 	Pressure    stationStat
 	Samples     int
+	Rejected    int
 }
 
 // aggregateStat summarises one value per station into a single point. Callers
@@ -100,17 +134,32 @@ func aggregateStat(values []float64) models.PublicStat {
 func mergeBuckets(stations []stationBucket) []models.PublicBucket {
 	order := make([]time.Time, 0, len(stations))
 	grouped := make(map[time.Time][]stationBucket, len(stations))
+	// Readings the SQL dropped as implausible, per bucket, including the whole
+	// sample count of a station row that is itself implausible.
+	rejected := make(map[time.Time]int, len(stations))
 	for _, s := range stations {
 		if _, seen := grouped[s.Start]; !seen {
 			order = append(order, s.Start)
 		}
+		if !plausibleStationBucket(s) {
+			// Backstop: the SQL only aggregates plausible readings, so an
+			// implausible summary means a sentinel slipped through. Drop the
+			// station from this bucket instead of poisoning the mean.
+			rejected[s.Start] += s.Samples + s.Rejected
+			continue
+		}
 		grouped[s.Start] = append(grouped[s.Start], s)
+		rejected[s.Start] += s.Rejected
 	}
 	sort.Slice(order, func(i, j int) bool { return order[i].Before(order[j]) })
 
 	out := make([]models.PublicBucket, 0, len(order))
 	for _, start := range order {
 		members := grouped[start]
+		if len(members) == 0 {
+			// Every station in the bucket was implausible: nothing to publish.
+			continue
+		}
 		temps := make([]stationStat, len(members))
 		humidity := make([]stationStat, len(members))
 		pressure := make([]stationStat, len(members))
@@ -125,12 +174,23 @@ func mergeBuckets(stations []stationBucket) []models.PublicBucket {
 			Start:       start,
 			Stations:    len(members),
 			Samples:     samples,
+			Rejected:    rejected[start],
 			Temperature: foldStat(temps),
 			Humidity:    foldStat(humidity),
 			Pressure:    foldStat(pressure),
 		})
 	}
 	return out
+}
+
+// plausibleStationBucket reports whether a stage-one station summary could have
+// been built from readings inside the bounds. Valid readings are within the
+// bounds, so any station min/max outside them means the summary contains a
+// sentinel.
+func plausibleStationBucket(s stationBucket) bool {
+	return inTemperatureRange(s.Temperature.Min) && inTemperatureRange(s.Temperature.Max) &&
+		inHumidityRange(s.Humidity.Min) && inHumidityRange(s.Humidity.Max) &&
+		inPressureRange(s.Pressure.Min) && inPressureRange(s.Pressure.Max)
 }
 
 // foldStat performs stage two for a single metric inside one bucket: the mean of
@@ -169,6 +229,20 @@ func filterLive(rows []database.GetLatestReadingsPerActiveDeviceRow, cutoff time
 	return out
 }
 
+// plausibleReadings drops rows carrying an implausible value. GetLatestReadings
+// PerActiveDevice already selects each station's newest *valid* reading, so this
+// is a backstop against a regression there: a sentinel must never be what
+// /current headlines, and a station that only has one is not "reporting".
+func plausibleReadings(rows []database.GetLatestReadingsPerActiveDeviceRow) []database.GetLatestReadingsPerActiveDeviceRow {
+	out := make([]database.GetLatestReadingsPerActiveDeviceRow, 0, len(rows))
+	for _, r := range rows {
+		if IsPlausibleReading(r.TemperatureC, r.RelativeHumidityPct, r.PressureHpa) {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
 // newestReading is the most recent recorded_at among the rows, if any.
 func newestReading(rows []database.GetLatestReadingsPerActiveDeviceRow) *time.Time {
 	var newest *time.Time
@@ -195,6 +269,7 @@ func toStationBucketsFromHourly(rows []database.GetHourlyStationSummariesRow) []
 			Humidity:    stationStat{Mean: r.HumidityMean, Min: r.HumidityMin, Max: r.HumidityMax},
 			Pressure:    stationStat{Mean: r.PressureMean, Min: r.PressureMin, Max: r.PressureMax},
 			Samples:     int(r.Samples),
+			Rejected:    int(r.Rejected),
 		}
 	}
 	return out
@@ -210,6 +285,7 @@ func toStationBucketsFromDaily(rows []database.GetDailyStationSummariesRow) []st
 			Humidity:    stationStat{Mean: r.HumidityMean, Min: r.HumidityMin, Max: r.HumidityMax},
 			Pressure:    stationStat{Mean: r.PressureMean, Min: r.PressureMin, Max: r.PressureMax},
 			Samples:     int(r.Samples),
+			Rejected:    int(r.Rejected),
 		}
 	}
 	return out
