@@ -20,6 +20,18 @@ func (q *Queries) AcknowledgeFleetAlert(ctx context.Context, id pgtype.UUID) err
 	return err
 }
 
+const countActiveDevices = `-- name: CountActiveDevices :one
+SELECT count(*)::bigint FROM devices WHERE status = 'active'
+`
+
+// Public API: registry size for the network summary. No device identifiers.
+func (q *Queries) CountActiveDevices(ctx context.Context) (int64, error) {
+	row := q.db.QueryRow(ctx, countActiveDevices)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const countDeviceLogs = `-- name: CountDeviceLogs :one
 SELECT count(*)::bigint
 FROM device_logs
@@ -208,6 +220,83 @@ func (q *Queries) DeleteWifiReadingsByDevice(ctx context.Context, deviceID strin
 	return err
 }
 
+const getDailyStationSummaries = `-- name: GetDailyStationSummaries :many
+SELECT (date_trunc('day', r.recorded_at AT TIME ZONE $1::text) AT TIME ZONE $1::text)::timestamptz AS bucket_start,
+       r.device_id,
+       avg(r.temperature_c)::double precision AS temperature_mean,
+       min(r.temperature_c)::double precision AS temperature_min,
+       max(r.temperature_c)::double precision AS temperature_max,
+       avg(r.relative_humidity_pct)::double precision AS humidity_mean,
+       min(r.relative_humidity_pct)::double precision AS humidity_min,
+       max(r.relative_humidity_pct)::double precision AS humidity_max,
+       avg(r.pressure_hpa)::double precision AS pressure_mean,
+       min(r.pressure_hpa)::double precision AS pressure_min,
+       max(r.pressure_hpa)::double precision AS pressure_max,
+       count(*)::bigint AS samples
+FROM weather_readings r
+JOIN devices d ON d.id = r.device_id
+WHERE d.status = 'active'
+  AND r.recorded_at >= $2::timestamptz
+  AND r.recorded_at < $3::timestamptz
+GROUP BY 1, 2
+ORDER BY 1 ASC, 2 ASC
+`
+
+type GetDailyStationSummariesParams struct {
+	Tz       string             `json:"tz"`
+	FromTime pgtype.Timestamptz `json:"from_time"`
+	ToTime   pgtype.Timestamptz `json:"to_time"`
+}
+
+type GetDailyStationSummariesRow struct {
+	BucketStart     pgtype.Timestamptz `json:"bucket_start"`
+	DeviceID        string             `json:"device_id"`
+	TemperatureMean float64            `json:"temperature_mean"`
+	TemperatureMin  float64            `json:"temperature_min"`
+	TemperatureMax  float64            `json:"temperature_max"`
+	HumidityMean    float64            `json:"humidity_mean"`
+	HumidityMin     float64            `json:"humidity_min"`
+	HumidityMax     float64            `json:"humidity_max"`
+	PressureMean    float64            `json:"pressure_mean"`
+	PressureMin     float64            `json:"pressure_min"`
+	PressureMax     float64            `json:"pressure_max"`
+	Samples         int64              `json:"samples"`
+}
+
+// Same shape as GetHourlyStationSummaries with local-day buckets.
+func (q *Queries) GetDailyStationSummaries(ctx context.Context, arg GetDailyStationSummariesParams) ([]GetDailyStationSummariesRow, error) {
+	rows, err := q.db.Query(ctx, getDailyStationSummaries, arg.Tz, arg.FromTime, arg.ToTime)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []GetDailyStationSummariesRow
+	for rows.Next() {
+		var i GetDailyStationSummariesRow
+		if err := rows.Scan(
+			&i.BucketStart,
+			&i.DeviceID,
+			&i.TemperatureMean,
+			&i.TemperatureMin,
+			&i.TemperatureMax,
+			&i.HumidityMean,
+			&i.HumidityMin,
+			&i.HumidityMax,
+			&i.PressureMean,
+			&i.PressureMin,
+			&i.PressureMax,
+			&i.Samples,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const getDeviceByDeviceID = `-- name: GetDeviceByDeviceID :one
 SELECT id, device_id, name, public_key_spki, location, status, created_at, last_seen_at, wifi_rssi_dbm, rtt_ms, free_heap_kb, uptime_sec, firmware, ip, ssid, status_at FROM devices WHERE device_id = $1 LIMIT 1
 `
@@ -264,6 +353,144 @@ func (q *Queries) GetDeviceByID(ctx context.Context, id string) (Device, error) 
 	return i, err
 }
 
+const getHourlyStationSummaries = `-- name: GetHourlyStationSummaries :many
+SELECT (date_trunc('hour', r.recorded_at AT TIME ZONE $1::text) AT TIME ZONE $1::text)::timestamptz AS bucket_start,
+       r.device_id,
+       avg(r.temperature_c)::double precision AS temperature_mean,
+       min(r.temperature_c)::double precision AS temperature_min,
+       max(r.temperature_c)::double precision AS temperature_max,
+       avg(r.relative_humidity_pct)::double precision AS humidity_mean,
+       min(r.relative_humidity_pct)::double precision AS humidity_min,
+       max(r.relative_humidity_pct)::double precision AS humidity_max,
+       avg(r.pressure_hpa)::double precision AS pressure_mean,
+       min(r.pressure_hpa)::double precision AS pressure_min,
+       max(r.pressure_hpa)::double precision AS pressure_max,
+       count(*)::bigint AS samples
+FROM weather_readings r
+JOIN devices d ON d.id = r.device_id
+WHERE d.status = 'active'
+  AND r.recorded_at >= $2::timestamptz
+  AND r.recorded_at < $3::timestamptz
+GROUP BY 1, 2
+ORDER BY 1 ASC, 2 ASC
+`
+
+type GetHourlyStationSummariesParams struct {
+	Tz       string             `json:"tz"`
+	FromTime pgtype.Timestamptz `json:"from_time"`
+	ToTime   pgtype.Timestamptz `json:"to_time"`
+}
+
+type GetHourlyStationSummariesRow struct {
+	BucketStart     pgtype.Timestamptz `json:"bucket_start"`
+	DeviceID        string             `json:"device_id"`
+	TemperatureMean float64            `json:"temperature_mean"`
+	TemperatureMin  float64            `json:"temperature_min"`
+	TemperatureMax  float64            `json:"temperature_max"`
+	HumidityMean    float64            `json:"humidity_mean"`
+	HumidityMin     float64            `json:"humidity_min"`
+	HumidityMax     float64            `json:"humidity_max"`
+	PressureMean    float64            `json:"pressure_mean"`
+	PressureMin     float64            `json:"pressure_min"`
+	PressureMax     float64            `json:"pressure_max"`
+	Samples         int64              `json:"samples"`
+}
+
+// Stage one of the two-stage mean: one row per (local-hour bucket, station).
+// date_trunc runs on the STATION_TZ wall clock so bucket edges are local hours;
+// the result is converted back to timestamptz. The handler averages the
+// per-station means (stage two) so a chatty station cannot outvote a quiet one.
+func (q *Queries) GetHourlyStationSummaries(ctx context.Context, arg GetHourlyStationSummariesParams) ([]GetHourlyStationSummariesRow, error) {
+	rows, err := q.db.Query(ctx, getHourlyStationSummaries, arg.Tz, arg.FromTime, arg.ToTime)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []GetHourlyStationSummariesRow
+	for rows.Next() {
+		var i GetHourlyStationSummariesRow
+		if err := rows.Scan(
+			&i.BucketStart,
+			&i.DeviceID,
+			&i.TemperatureMean,
+			&i.TemperatureMin,
+			&i.TemperatureMax,
+			&i.HumidityMean,
+			&i.HumidityMin,
+			&i.HumidityMax,
+			&i.PressureMean,
+			&i.PressureMin,
+			&i.PressureMax,
+			&i.Samples,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const getLatestReadingsPerActiveDevice = `-- name: GetLatestReadingsPerActiveDevice :many
+SELECT latest.device_id,
+       latest.recorded_at,
+       latest.temperature_c,
+       latest.relative_humidity_pct,
+       latest.pressure_hpa
+FROM (
+    SELECT DISTINCT ON (r.device_id)
+        r.device_id,
+        r.recorded_at,
+        r.temperature_c,
+        r.relative_humidity_pct,
+        r.pressure_hpa
+    FROM weather_readings r
+    JOIN devices d ON d.id = r.device_id
+    WHERE d.status = 'active'
+    ORDER BY r.device_id, r.recorded_at DESC
+) AS latest
+WHERE latest.recorded_at >= $1::timestamptz
+ORDER BY latest.recorded_at DESC
+`
+
+type GetLatestReadingsPerActiveDeviceRow struct {
+	DeviceID            string             `json:"device_id"`
+	RecordedAt          pgtype.Timestamptz `json:"recorded_at"`
+	TemperatureC        float64            `json:"temperature_c"`
+	RelativeHumidityPct float64            `json:"relative_humidity_pct"`
+	PressureHpa         float64            `json:"pressure_hpa"`
+}
+
+// DISTINCT ON picks each active station's own newest reading; the outer filter
+// then drops stations that have not reported inside the live window.
+func (q *Queries) GetLatestReadingsPerActiveDevice(ctx context.Context, since pgtype.Timestamptz) ([]GetLatestReadingsPerActiveDeviceRow, error) {
+	rows, err := q.db.Query(ctx, getLatestReadingsPerActiveDevice, since)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []GetLatestReadingsPerActiveDeviceRow
+	for rows.Next() {
+		var i GetLatestReadingsPerActiveDeviceRow
+		if err := rows.Scan(
+			&i.DeviceID,
+			&i.RecordedAt,
+			&i.TemperatureC,
+			&i.RelativeHumidityPct,
+			&i.PressureHpa,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const getLiveWeatherByDevice = `-- name: GetLiveWeatherByDevice :one
 SELECT recorded_at, id, device_id, temperature_c, relative_humidity_pct, pressure_hpa, light_level FROM weather_readings
 WHERE device_id = $1
@@ -284,6 +511,38 @@ func (q *Queries) GetLiveWeatherByDevice(ctx context.Context, deviceID string) (
 		&i.LightLevel,
 	)
 	return i, err
+}
+
+const getNewestReadingInWindow = `-- name: GetNewestReadingInWindow :one
+SELECT max(r.recorded_at)::timestamptz AS newest_reading_at
+FROM weather_readings r
+JOIN devices d ON d.id = r.device_id
+WHERE d.status = 'active'
+  AND r.recorded_at >= $1::timestamptz
+  AND r.recorded_at < $2::timestamptz
+`
+
+type GetNewestReadingInWindowParams struct {
+	FromTime pgtype.Timestamptz `json:"from_time"`
+	ToTime   pgtype.Timestamptz `json:"to_time"`
+}
+
+func (q *Queries) GetNewestReadingInWindow(ctx context.Context, arg GetNewestReadingInWindowParams) (pgtype.Timestamptz, error) {
+	row := q.db.QueryRow(ctx, getNewestReadingInWindow, arg.FromTime, arg.ToTime)
+	var newest_reading_at pgtype.Timestamptz
+	err := row.Scan(&newest_reading_at)
+	return newest_reading_at, err
+}
+
+const getObservingSince = `-- name: GetObservingSince :one
+SELECT min(recorded_at)::timestamptz AS observing_since FROM weather_readings
+`
+
+func (q *Queries) GetObservingSince(ctx context.Context) (pgtype.Timestamptz, error) {
+	row := q.db.QueryRow(ctx, getObservingSince)
+	var observing_since pgtype.Timestamptz
+	err := row.Scan(&observing_since)
+	return observing_since, err
 }
 
 const getWeatherHistoryByDevice = `-- name: GetWeatherHistoryByDevice :many
@@ -703,22 +962,22 @@ SELECT id, created_at, device_id, severity, title, detail, acknowledged FROM fle
 WHERE ($1::boolean IS NULL OR acknowledged = $1)
   AND ($2::text IS NULL OR severity = $2)
 ORDER BY created_at DESC
-LIMIT $3 OFFSET $4
+LIMIT $4 OFFSET $3
 `
 
 type ListFleetAlertsParams struct {
 	Acknowledged pgtype.Bool `json:"acknowledged"`
 	Severity     pgtype.Text `json:"severity"`
-	LimitCount   int32       `json:"limit_count"`
 	OffsetCount  int32       `json:"offset_count"`
+	LimitCount   int32       `json:"limit_count"`
 }
 
 func (q *Queries) ListFleetAlerts(ctx context.Context, arg ListFleetAlertsParams) ([]FleetAlert, error) {
 	rows, err := q.db.Query(ctx, listFleetAlerts,
 		arg.Acknowledged,
 		arg.Severity,
-		arg.LimitCount,
 		arg.OffsetCount,
+		arg.LimitCount,
 	)
 	if err != nil {
 		return nil, err

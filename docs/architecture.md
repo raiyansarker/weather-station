@@ -3,10 +3,10 @@
 | Component | Path | Stack | Role |
 | --- | --- | --- | --- |
 | Firmware | `firmware/` | C++ / Arduino on ESP32, PlatformIO | Reads a compiled-in config, connects over WebSocket, authenticates with Ed25519, streams telemetry/status/logs, renders an OLED UI, executes commands |
-| API | `api/` | Go, Fiber v2, pgx v5, sqlc-generated queries | Terminates device WebSockets, persists readings, serves the admin REST API, runs the in-memory device hub |
+| API | `api/` | Go, Fiber v2, pgx v5, sqlc-generated queries | Terminates device WebSockets, persists readings, serves the admin REST API and the public aggregated API, runs the in-memory device hub |
 | Postgres | external | PostgreSQL | Stores devices, readings, logs, beacons, pings, alerts |
 | Admin panel | `admin/` | React 19, Vite, MUI 7, TanStack Query | Browser SPA that polls the admin REST API |
-| Viewer | `viewer/` | React 19, Vite, Tailwind 4 | Static public display page; renders fixed sample data and makes no API calls |
+| Viewer | `viewer/` | React 19, Vite, Tailwind 4 | Public display page; reads the aggregated, unauthenticated `/api/v1/public/*` routes |
 | Device simulator | `demo-device/` | Go, gorilla/websocket, yaml.v3 | Prod device tooling / device simulator: speaks the real device protocol from a `config.yaml` |
 
 ## Data flow
@@ -18,7 +18,7 @@ flowchart LR
     api -->|"challenge, command, ping"| fw
     api -->|"pgx pool"| pg[("PostgreSQL")]
     admin["React admin panel"] -->|"REST, X-Api-Key or Bearer"| api
-    api -.->|"not integrated: viewer renders static sample data"| viewer["React viewer"]
+    viewer["React viewer"] -->|"GET /api/v1/public/*: no auth, no device identifiers"| api
 ```
 
 The firmware and the device simulator are outbound-only clients. The API's WebSocket endpoint is `GET /ws/devices`; there is no inbound port on the device.
@@ -89,7 +89,7 @@ What the repository contains:
 
 - API: a Go `main` package in `api/` plus a prebuilt binary in the working tree, `api/api-server` (Mach-O arm64, gitignored). It reads `.env` or `ENV_FILE`, applies `api/sql/schema.sql` on startup, then listens on `PORT`.
 - Admin: a Vite build in `admin/dist` (present in the working tree, gitignored). It is not served by Fiber; it fetches the API base URL configured in the browser.
-- Viewer: a Vite build in `viewer/dist` (present in the working tree, gitignored), no backend dependency.
+- Viewer: a Vite build in `viewer/dist` (present in the working tree, gitignored); it is served by any static host and depends only on the public HTTP API, not on credentials.
 - Firmware: flashed with PlatformIO to `esp32doit-devkit-v1`.
 - Device simulator: a Go program run from `demo-device/`, pointed at any API WebSocket URL by its `config.yaml`.
 

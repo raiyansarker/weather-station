@@ -10,6 +10,7 @@ import (
 
 	"github.com/gofiber/contrib/websocket"
 	"github.com/gofiber/fiber/v2"
+	"github.com/gofiber/fiber/v2/middleware/compress"
 	"github.com/gofiber/fiber/v2/middleware/cors"
 	"github.com/gofiber/fiber/v2/middleware/logger"
 	"github.com/gofiber/fiber/v2/middleware/recover"
@@ -18,6 +19,7 @@ import (
 	"github.com/raiyan/weather-station/api/database"
 	"github.com/raiyan/weather-station/api/handlers"
 	"github.com/raiyan/weather-station/api/handlers/admin"
+	"github.com/raiyan/weather-station/api/handlers/public"
 	"github.com/raiyan/weather-station/api/hub"
 	"github.com/raiyan/weather-station/api/middleware"
 	"github.com/raiyan/weather-station/api/ws"
@@ -33,60 +35,7 @@ func main() {
 	defer database.Close()
 
 	deviceHub := hub.New()
-	wsHandler := &ws.Handler{Queries: database.DBQueries, Hub: deviceHub}
-	adminHandler := &admin.Handler{Queries: database.DBQueries, Hub: deviceHub}
-
-	app := fiber.New(fiber.Config{
-		ErrorHandler: func(c *fiber.Ctx, err error) error {
-			code := fiber.StatusInternalServerError
-			if e, ok := err.(*fiber.Error); ok {
-				code = e.Code
-			}
-			return c.Status(code).JSON(fiber.Map{
-				"error": err.Error(),
-				"code":  code,
-			})
-		},
-	})
-
-	app.Use(cors.New(cors.Config{
-		AllowOrigins: strings.Join(cfg.Server.CORS.AllowOrigins, ","),
-		AllowMethods: "GET,POST,PUT,PATCH,DELETE,OPTIONS",
-		AllowHeaders: "Origin,Content-Type,Accept,Authorization,X-Api-Key",
-	}))
-	app.Use(logger.New())
-	app.Use(recover.New())
-
-	app.Get("/health", handlers.HealthCheck)
-
-	app.Static("/swagger.json", "./docs/swagger.json")
-	app.Get("/docs", func(c *fiber.Ctx) error {
-		c.Set("Content-Type", "text/html; charset=utf-8")
-		return c.SendString(docsHTML)
-	})
-
-	app.Use("/ws/devices", func(c *fiber.Ctx) error {
-		if websocket.IsWebSocketUpgrade(c) {
-			return c.Next()
-		}
-		return fiber.ErrUpgradeRequired
-	})
-	app.Get("/ws/devices", websocket.New(wsHandler.Handle))
-
-	adminGroup := app.Group("/api/v1/admin", middleware.AdminAuth(cfg.Admin.MasterPassword, database.DBQueries))
-	adminGroup.Post("/devices", adminHandler.CreateDevice)
-	adminGroup.Get("/devices", adminHandler.ListDevices)
-	adminGroup.Get("/devices/:id", adminHandler.GetDevice)
-	adminGroup.Delete("/devices/:id", adminHandler.DeleteDevice)
-	adminGroup.Get("/devices/:id/weather/live", adminHandler.GetLiveWeather)
-	adminGroup.Get("/devices/:id/weather/history", adminHandler.GetWeatherHistory)
-	adminGroup.Get("/devices/:id/wifi/history", adminHandler.GetWifiHistory)
-	adminGroup.Post("/devices/:id/commands", adminHandler.SendCommand)
-	adminGroup.Get("/logs", adminHandler.ListLogs)
-	adminGroup.Get("/alerts", adminHandler.ListAlerts)
-	adminGroup.Post("/alerts/:id/ack", adminHandler.AckAlert)
-	adminGroup.Get("/beacons", adminHandler.ListBeacons)
-	adminGroup.Get("/pings", adminHandler.ListPings)
+	app, adminHandler := buildApp(cfg, database.DBQueries, deviceHub)
 
 	// App-level RTT (WS ping/pong), not ICMP — upserts devices.rtt_ms.
 	// The same tick drops sessions that stopped answering, so a device that
@@ -150,6 +99,79 @@ func main() {
 
 	log.Printf("Server starting on port %s", cfg.Server.Port)
 	log.Fatal(app.Listen(":" + cfg.Server.Port))
+}
+
+// buildApp wires middleware, routes and handlers. It is separate from main so a
+// test can assert the public/admin auth boundary without a database. The admin
+// handler is returned because main drives its offline-alert sweep.
+func buildApp(cfg *config.Config, queries *database.Queries, deviceHub *hub.Hub) (*fiber.App, *admin.Handler) {
+	wsHandler := &ws.Handler{Queries: queries, Hub: deviceHub}
+	adminHandler := &admin.Handler{Queries: queries, Hub: deviceHub}
+	publicHandler := public.NewHandler(queries, cfg.Public)
+
+	app := fiber.New(fiber.Config{
+		ErrorHandler: func(c *fiber.Ctx, err error) error {
+			code := fiber.StatusInternalServerError
+			if e, ok := err.(*fiber.Error); ok {
+				code = e.Code
+			}
+			return c.Status(code).JSON(fiber.Map{
+				"error": err.Error(),
+				"code":  code,
+			})
+		},
+	})
+
+	app.Use(cors.New(cors.Config{
+		AllowOrigins: strings.Join(cfg.Server.CORS.AllowOrigins, ","),
+		AllowMethods: "GET,POST,PUT,PATCH,DELETE,OPTIONS",
+		AllowHeaders: "Origin,Content-Type,Accept,Authorization,X-Api-Key",
+	}))
+	app.Use(logger.New())
+	app.Use(recover.New())
+
+	app.Get("/health", handlers.HealthCheck)
+
+	app.Static("/swagger.json", "./docs/swagger.json")
+	app.Get("/docs", func(c *fiber.Ctx) error {
+		c.Set("Content-Type", "text/html; charset=utf-8")
+		return c.SendString(docsHTML)
+	})
+
+	app.Use("/ws/devices", func(c *fiber.Ctx) error {
+		if websocket.IsWebSocketUpgrade(c) {
+			return c.Next()
+		}
+		return fiber.ErrUpgradeRequired
+	})
+	app.Get("/ws/devices", websocket.New(wsHandler.Handle))
+
+	// Public group: unauthenticated, GET only. Everything it returns is
+	// aggregated across active stations, so there is nothing per-device to
+	// protect. Rate limited per IP and gzip'd for the larger readings payload.
+	publicGroup := app.Group("/api/v1/public",
+		middleware.PublicLimiter(),
+		compress.New(compress.Config{Level: compress.LevelBestSpeed}),
+	)
+	publicGroup.Get("/current", publicHandler.GetCurrent)
+	publicGroup.Get("/readings", publicHandler.GetReadings)
+
+	adminGroup := app.Group("/api/v1/admin", middleware.AdminAuth(cfg.Admin.MasterPassword, queries))
+	adminGroup.Post("/devices", adminHandler.CreateDevice)
+	adminGroup.Get("/devices", adminHandler.ListDevices)
+	adminGroup.Get("/devices/:id", adminHandler.GetDevice)
+	adminGroup.Delete("/devices/:id", adminHandler.DeleteDevice)
+	adminGroup.Get("/devices/:id/weather/live", adminHandler.GetLiveWeather)
+	adminGroup.Get("/devices/:id/weather/history", adminHandler.GetWeatherHistory)
+	adminGroup.Get("/devices/:id/wifi/history", adminHandler.GetWifiHistory)
+	adminGroup.Post("/devices/:id/commands", adminHandler.SendCommand)
+	adminGroup.Get("/logs", adminHandler.ListLogs)
+	adminGroup.Get("/alerts", adminHandler.ListAlerts)
+	adminGroup.Post("/alerts/:id/ack", adminHandler.AckAlert)
+	adminGroup.Get("/beacons", adminHandler.ListBeacons)
+	adminGroup.Get("/pings", adminHandler.ListPings)
+
+	return app, adminHandler
 }
 
 const docsHTML = `<!doctype html>
