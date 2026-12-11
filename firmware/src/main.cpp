@@ -32,6 +32,7 @@ void setup() {
     Serial.begin(115200);
 
     displayInit();
+    readingsBegin();  // AHT20 + BMP280 on the same I2C bus as the display
 
     fillConfig(cfg);
     Serial.printf("config: device=%s ws=%s:%u%s\n",

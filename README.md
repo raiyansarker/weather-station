@@ -53,7 +53,7 @@ cd firmware && pio run && pio run -t upload
 
 ## Current state
 
-- Firmware telemetry values are synthesized in firmware; no sensor driver is present in the tree.
+- Firmware reads an AHT20 (temperature, humidity) and a BMP280 (pressure) over I2C; a board without them falls back to the old synthetic curve for the OLED only, telemetry frames are held back until the sensors are live, and `light_level` is always `0` because no light sensor is fitted.
 - The viewer renders fixed sample data and makes no API requests.
 - The API serves `/health`, `/docs`, `/swagger.json`, `/ws/devices` and `/api/v1/admin/*`; it does not serve the front-end bundles.
 - Device sessions live in API process memory, so the API expects a single instance.

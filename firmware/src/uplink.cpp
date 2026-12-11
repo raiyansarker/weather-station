@@ -8,6 +8,7 @@
 #include <stdlib.h>
 
 #include "uplink.h"
+#include "readings.h"
 extern "C" {
 #include "tweetnacl.h"
 }
@@ -72,6 +73,7 @@ const unsigned long PING_STALE_MS = 60000;
 
 unsigned long lastTelemetryMs = 0;
 unsigned long lastStatusMs = 0;
+bool warnedNoSensors = false;  // one Serial line per state change
 unsigned long sensorsEveryMs = 60000;
 unsigned long internalEveryMs = 60000;
 
@@ -95,23 +97,28 @@ void sendLog(const char *level, const char *source, const char *message, JsonObj
 
 void sendTelemetry() {
     if (!cfg->sensorsEnabled) return;
-    float t = (float)(millis() % 360000UL) / 360000.0f * 2.0f * (float)M_PI;
-    float noise = ((float)(rand() % 200) / 100.0f - 1.0f);
-    float tempC = 22.5f + 3.0f * sinf(t) + 0.15f * noise;
-    float hum = 55.0f + 10.0f * cosf(t * 0.7f) + 0.8f * noise;
-    if (hum < 5) hum = 5;
-    if (hum > 99) hum = 99;
-    float pres = 1012.0f + 2.0f * sinf(t * 0.3f) + 0.2f * noise;
-    int light = (int)(800.0f + 400.0f * sinf(t * 1.2f) + 25.0f * noise);
-    if (light < 0) light = 0;
-    if (light > 4095) light = 4095;
 
+    // No real readings, no frame: the API stores missing fields as 0, so a
+    // synthetic value would be saved as if it had been measured.
+    if (!readingsAllReal()) {
+        if (!warnedNoSensors) {
+            warnedNoSensors = true;
+            Serial.printf("telemetry: held back, no real sensor readings yet\n");
+        }
+        return;
+    }
+    if (warnedNoSensors) {
+        warnedNoSensors = false;
+        Serial.printf("telemetry: sending, sensors are live\n");
+    }
+
+    // Straight from the AHT20 / BMP280 cache in readings.cpp.
     JsonDocument doc;
     doc["type"] = "telemetry";
-    doc["temperature_c"] = roundf(tempC * 10) / 10.0;
-    doc["relative_humidity_pct"] = roundf(hum * 10) / 10.0;
-    doc["pressure_hpa"] = roundf(pres * 10) / 10.0;
-    doc["light_level"] = light;
+    doc["temperature_c"] = roundf(sensorsTemperatureC() * 10) / 10.0;
+    doc["relative_humidity_pct"] = roundf(sensorsHumidityPct() * 10) / 10.0;
+    doc["pressure_hpa"] = roundf(sensorsPressureHpa() * 10) / 10.0;
+    doc["light_level"] = 0;  // no light sensor is fitted on the board
     sendJson(doc);
 }
 

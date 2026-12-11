@@ -9,6 +9,8 @@ Dependencies:
 | U8g2 | `olikraus/U8g2` |
 | ArduinoJson | `bblanchon/ArduinoJson`, built with `-DARDUINOJSON_USE_LONG_LONG=1` (a millisecond timestamp needs 64 bits) |
 | WebSockets | `links2004/WebSockets` |
+| Adafruit AHTX0 | `adafruit/Adafruit AHTX0`, temperature and humidity |
+| Adafruit BMP280 | `adafruit/Adafruit BMP280 Library`, barometric pressure |
 | TweetNaCl | vendored at `firmware/lib/tweetnacl` |
 
 ## Build and flash
@@ -151,9 +153,31 @@ The firmware has no HTTP client and performs no registration of its own.
 
 Telemetry and status frames are only emitted while `authenticated` is true; `pong` replies are sent even before authentication. Telemetry uses the sensors interval, status uses the internal interval; both timers are reset when Wi-Fi comes up, so the first frames after authentication go out as soon as `millis()` exceeds the interval.
 
+## Sensors
+
+The station reads an AHT20 + BMP280 breakout: temperature and humidity from the AHT20, barometric pressure from the BMP280. Both sit on the same I2C bus as the display and are started by `readingsBegin()` from `setup()`.
+
+| Pin on the breakout | ESP32 |
+| --- | --- |
+| `VIN` / `VCC` | `3V3` |
+| `GND` | `GND` |
+| `SDA` | `GPIO22` (`I2C_SDA`) |
+| `SCL` | `GPIO21` (`I2C_SCL`) |
+
+| Sensor | Address | Register level |
+| --- | --- | --- |
+| AHT20 | `0x38` | `Adafruit_AHTX0` |
+| BMP280 | `0x76`, probed first, then `0x77` | `Adafruit_BMP280` |
+
+`readings.cpp` caches the values and refreshes them at most every `SENSOR_READ_MS = 2000` ms; the getters the screens and the telemetry path use never touch the bus. A field whose sensor never answered keeps showing the synthetic curve from `millis()`, so a board with nothing fitted still shows something plausible, and a sensor that answered once then fails keeps its last good value instead of jumping to the curve. `setup()` logs what was found: `sensors: aht20=ok bmp280=missing`.
+
+The synthetic curve is panel-only. `readingsAllReal()` is true only when all three values came from the hardware and the newest fully real read is younger than `SENSOR_STALE_MS = 15000` ms, and `sendTelemetry` returns early otherwise: the API stores a missing field as `0`, so a synthesized number would be persisted as if it had been measured. The Serial log says `telemetry: held back, no real sensor readings yet` and `telemetry: sending, sensors are live` on the transitions.
+
+No light sensor is fitted, so `light_level` is always `0`.
+
 ## Telemetry content
 
-`readings.cpp` and the `sendTelemetry` function in `uplink.cpp` synthesize values from `millis()` with sine functions and a small noise term. No sensor driver is present in the tree: there is no I2C sensor read for temperature, humidity, pressure or light, and the generated values are what the API stores. `status` fields are real device properties (`WiFi.RSSI()`, `ESP.getFreeHeap()`, `millis()`, `WiFi.localIP()`, configured SSID) plus the constant firmware version.
+`sendTelemetry` in `uplink.cpp` sends the cached sensor readings from `readings.cpp`, rounded to one decimal, and only while `readingsAllReal()` holds. `status` fields are real device properties (`WiFi.RSSI()`, `ESP.getFreeHeap()`, `millis()`, `WiFi.localIP()`, configured SSID) plus the constant firmware version.
 
 Telemetry frames carry no `recorded_at`, and the firmware has no NTP client and no RTC use. All persistence timestamps are assigned by the API.
 
