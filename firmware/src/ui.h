@@ -10,6 +10,7 @@ enum UiLayout {
     UI_LAYOUT_DEFAULT,
     UI_LAYOUT_SENSORS,
     UI_LAYOUT_NETWORK,
+    UI_LAYOUT_NETWORK_DOWN,  // NETWORK page while Wi-Fi is down (connecting)
     UI_LAYOUT_DEVICE,
 };
 
@@ -36,7 +37,6 @@ struct UiPage {
 // backend file that defines these.
 void displayInit();
 void displayShow(const UiPage &page);  // render + present
-void displayShowConnecting(const char *ssid, int dots);
 
 // Map RSSI (dBm) to 0-4 signal bars
 inline int uiRssiToBars(long rssi) {

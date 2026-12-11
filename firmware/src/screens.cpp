@@ -31,6 +31,21 @@ void buildSensors(UiPage &page) {
 
 void buildNetwork(UiPage &page) {
     page.title = "NETWORK";
+
+    // Wi-Fi down: this screen carries the connecting state itself, so the
+    // rotation keeps running and the other screens stay useful. The header
+    // and page dots stay on, so it still reads as screen 2 of 3.
+    if (!uplinkWifiUp()) {
+        page.layout = UI_LAYOUT_NETWORK_DOWN;
+        page.signalBars = -1;
+        int dots = (int)((millis() / CONNECTING_UPDATE_MS) % 4);
+        setRow(page.rows[0], false, "Connecting to:");
+        setRow(page.rows[1], true, "%s", CONFIG_WIFI_SSID);
+        setRow(page.rows[2], false, "%.*s", dots, "...");  // animated
+        page.rowCount = 3;
+        return;
+    }
+
     page.layout = UI_LAYOUT_NETWORK;
     long rssi = uplinkRssi();
     page.signalBars = uiRssiToBars(rssi);
@@ -82,6 +97,7 @@ const int SCREEN_COUNT = sizeof(SCREENS) / sizeof(SCREENS[0]);
 
 int currentScreen = 0;
 unsigned long lastSwitch = 0;
+bool pageAnimating = false;  // set per drawn page, drives the redraw cadence
 
 }  // namespace
 
@@ -102,9 +118,10 @@ void screensDraw() {
     s.build(page);
     page.index = currentScreen;
     page.count = SCREEN_COUNT;
+    pageAnimating = page.layout == UI_LAYOUT_NETWORK_DOWN;
     displayShow(page);
 }
 
-void screensDrawConnecting() {
-    displayShowConnecting(CONFIG_WIFI_SSID, (millis() / 400) % 4);
+bool screensNeedsFastRefresh() {
+    return pageAnimating;
 }

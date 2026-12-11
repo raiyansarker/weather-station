@@ -37,28 +37,34 @@ void setup() {
     Serial.printf("config: device=%s ws=%s:%u%s\n",
                   cfg.deviceId, cfg.wsHost, cfg.wsPort, cfg.wsPath);
     uplinkBegin(cfg);
+
+    screensReset();  // start the rotation on screen 0
+    sensorsUpdate();
+    screensDraw();   // put the first screen up straight away
 }
 
 void loop() {
     uplinkLoop();
 
+    // The NETWORK page animates while Wi-Fi is down; everything else is
+    // redrawn on the slow tick.
     unsigned long interval =
-        uplinkWifiUp() ? DISPLAY_UPDATE_MS : CONNECTING_UPDATE_MS;
+        screensNeedsFastRefresh() ? CONNECTING_UPDATE_MS : DISPLAY_UPDATE_MS;
     if (millis() - lastUpdate < interval) return;
     lastUpdate = millis();
 
-    if (!uplinkWifiUp()) {
-        screensDrawConnecting();
-        wasConnected = false;
-    } else {
+    if (uplinkWifiUp()) {
         if (!wasConnected) {
             Serial.printf("wifi: connected ip=%s\n", uplinkLocalIp().toString().c_str());
             wasConnected = true;
-            screensReset();
         }
-
-        screensAdvanceIfDue();
-        sensorsUpdate();
-        screensDraw();
+    } else {
+        wasConnected = false;
     }
+
+    // The rotation runs whether or not there is a link: SENSORS and DEVICE
+    // only need local data, and NETWORK shows the connecting state itself.
+    screensAdvanceIfDue();
+    sensorsUpdate();
+    screensDraw();
 }
