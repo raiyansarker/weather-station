@@ -1,57 +1,69 @@
 @import 'tailwindcss';
 
 @theme {
-  --font-serif: 'Instrument Serif', Georgia, serif;
-  --font-sans: 'DM Sans', ui-sans-serif, system-ui, sans-serif;
+  /* Bricolage carries the numbers and the screen titles, Figtree the interface,
+     DM Mono the instrument labels. */
+  --font-sans: 'Figtree', ui-sans-serif, system-ui, sans-serif;
+  --font-display: 'Bricolage Grotesque', 'Figtree', ui-sans-serif, sans-serif;
+  --font-mono: 'DM Mono', ui-monospace, SFMono-Regular, monospace;
 
-  --color-ink: #1c2e28;
-  --color-soft: #4d5f57;
-  --color-leaf: #2f6b4f;
-  --color-warm: #d4893a;
-  --color-wash: #e7eef0;
-  --color-line: rgb(28 46 40 / 0.12);
+  /* Ink and quiet text */
+  --color-ink: #0e2430;
+  --color-soft: #5b7280;
 
-  --animate-in: rise 0.8s cubic-bezier(0.22, 1, 0.36, 1) both;
-  --animate-sky: sky-drift 20s ease-in-out infinite alternate;
+  /* One colour per measured thing, used everywhere that thing appears */
+  --color-temp: #d8813a;
+  --color-humid: #2f80bf;
+  --color-press: #5b5fbe;
+  /* The same three, dark enough to read as small text on white */
+  --color-temp-ink: #8a5613;
+  --color-humid-ink: #2a6a9e;
+  --color-press-ink: #4b4790;
+
+  /* Sky */
+  --color-sky-high: #3f7fa6;
+  --color-sky-mid: #79b3cd;
+  --color-sky-low: #d9e8ee;
+
+  --animate-drift: drift 30s ease-in-out infinite alternate;
 }
 
-@keyframes rise {
+@keyframes drift {
   from {
-    opacity: 0;
-    transform: translateY(14px);
+    transform: translate3d(-1.5%, 0, 0) scale(1);
   }
   to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-
-@keyframes sky-drift {
-  from {
-    transform: scale(1) translate(0, 0);
-  }
-  to {
-    transform: scale(1.06) translate(1.5%, -1%);
+    transform: translate3d(2%, -1.5%, 0) scale(1.08);
   }
 }
 
 @layer base {
   html {
     @apply antialiased;
+    -webkit-tap-highlight-color: transparent;
   }
 
   body {
-    @apply m-0 min-h-dvh bg-wash font-sans text-ink;
+    @apply m-0 min-h-dvh bg-sky-low font-sans text-ink;
+    font-synthesis-weight: none;
+  }
+
+  .nums {
+    font-variant-numeric: tabular-nums;
+    font-feature-settings: 'tnum' 1;
   }
 
   :focus-visible {
-    @apply outline-2 outline-offset-3 outline-leaf;
+    @apply outline-2 outline-offset-2 outline-ink;
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .animate-in,
-  .animate-sky {
-    animation: none !important;
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
   }
 }
