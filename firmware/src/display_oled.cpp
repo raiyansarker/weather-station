@@ -79,6 +79,19 @@ static void drawNetworkLayout(const UiPage &page) {
     u8g2.drawStr(0, 63, page.rows[3].text);
 }
 
+// Wi-Fi down: the NETWORK page carries the connecting state, using the
+// same baselines as the live layout so the page does not jump around.
+static void drawNetworkDownLayout(const UiPage &page) {
+    u8g2.setFont(u8g2_font_6x10_tr);
+    u8g2.drawStr(0, 23, page.rows[0].text);  // "Connecting to:"
+
+    u8g2.setFont(u8g2_font_ncenB14_tr);
+    u8g2.drawStr(0, 44, page.rows[1].text);  // the SSID being joined
+
+    u8g2.setFont(u8g2_font_6x10_tr);
+    u8g2.drawStr(0, 60, page.rows[2].text);  // animated dots
+}
+
 static void drawDeviceLayout(const UiPage &page) {
     u8g2.setFont(u8g2_font_6x10_tr);
     u8g2.drawStr(0, 24, page.rows[0].text);
@@ -139,6 +152,9 @@ void displayShow(const UiPage &page) {
         case UI_LAYOUT_NETWORK:
             drawNetworkLayout(page);
             break;
+        case UI_LAYOUT_NETWORK_DOWN:
+            drawNetworkDownLayout(page);
+            break;
         case UI_LAYOUT_DEVICE:
             drawDeviceLayout(page);
             break;
@@ -146,24 +162,6 @@ void displayShow(const UiPage &page) {
             drawAutoLayout(page);
             break;
     }
-
-    u8g2.sendBuffer();
-}
-
-void displayShowConnecting(const char *ssid, int dots) {
-    u8g2.clearBuffer();
-
-    u8g2.setFont(u8g2_font_6x10_tr);
-    u8g2.drawStr(0, 10, "Connecting to:");
-
-    u8g2.setFont(u8g2_font_ncenB14_tr);
-    u8g2.drawStr(0, 32, ssid);
-
-    // Animated dots so you can see it is alive
-    u8g2.setFont(u8g2_font_6x10_tr);
-    char buf[8] = {0};
-    for (int i = 0; i < dots && i < 3; i++) buf[i] = '.';
-    u8g2.drawStr(0, 55, buf);
 
     u8g2.sendBuffer();
 }

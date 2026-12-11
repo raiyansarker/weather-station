@@ -144,7 +144,7 @@ The firmware has no HTTP client and performs no registration of its own.
 | --- | --- |
 | Boot | `WiFi.mode(WIFI_STA)`, `WiFi.begin(ssid, pass)`, WebSocket `begin`/`beginSSL` with the compiled host, port and path |
 | Wi-Fi dropped (`WL_IDLE_STATUS` / `WL_DISCONNECTED`) | Retries `WiFi.begin` no more than once every 15 s |
-| Wi-Fi reconnected | Resets the telemetry and status timers, redraws from screen 0 |
+| Wi-Fi reconnected | Resets the telemetry and status timers; the screen rotation keeps running from wherever it is and the `NETWORK` screen switches back to RSSI, IP and ping |
 | WebSocket closed | Library reconnects every 3 s (`setReconnectInterval(3000)`) |
 | WebSocket opened | `authenticated = false`; waits for a new `challenge`, then signs and authenticates again |
 | WebSocket disconnected | `authenticated = false`, last measured RTT cleared to `-1` |
@@ -164,14 +164,15 @@ Display: SH1106 128x64 graphical OLED on I2C (`Wire.begin(22, 21)`) driven by U8
 | Screen | Rows |
 | --- | --- |
 | `SENSORS` | Temperature large, `HUM <n> %`, `PRS <n> hPa` |
-| `NETWORK` | SSID, RSSI in dBm large with the signal bars at the right, IP, and `PING <n> ms` / `PING disconnected` / `PING unauthenticated` / `PING measuring` |
+| `NETWORK` | SSID, RSSI in dBm large with the signal bars at the right, IP, and `PING <n> ms` / `PING disconnected` / `PING unauthenticated` / `PING measuring`. While Wi-Fi is down this screen shows `Connecting to:`, the target SSID large, and animated dots instead of the RSSI, IP and ping rows |
 | `DEVICE` | `UP <d> <hh:mm:ss>`, `RAM <free>/<total> KB`, `MIN FREE <n> KB`, `CPU <MHz>MHz <chip temp>C` |
 
 Behaviour:
 
 - Header shows the screen title and one dot per screen, filled for the current screen.
-- Screens rotate every `SCREEN_DWELL_MS = 5000` ms.
-- The visible screen redraws every `DISPLAY_UPDATE_MS = 1000` ms; while Wi-Fi is down the connecting screen redraws every `CONNECTING_UPDATE_MS = 400` ms with animated dots.
+- Screens rotate every `SCREEN_DWELL_MS = 5000` ms, from boot and whether or not Wi-Fi is up: `SENSORS` and `DEVICE` only use local data, so the device keeps showing readings and uptime while it is offline.
+- There is no separate Wi-Fi screen. The connecting state is the `NETWORK` screen itself, with its header and page dots kept, so it stays screen 2 of 3.
+- The visible screen redraws every `DISPLAY_UPDATE_MS = 1000` ms; while the down-state `NETWORK` screen is on display it redraws every `CONNECTING_UPDATE_MS = 400` ms so the dots animate.
 - Signal bars map RSSI to 0–4: `<= -100` → 0, `> -55` → 4, `> -67` → 3, `> -75` → 2, otherwise 1.
 - `PING` is the round trip the server measured, echoed back in the next `ping` frame (`rtt_ms`).
 - The value is aged out after `PING_STALE_MS = 60000` ms, so a stopped probe loop shows `PING measuring` instead of an old number.
