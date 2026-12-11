@@ -199,10 +199,22 @@ void handleCommand(const char *id, const char *name, JsonObject payload) {
 }
 
 void sendAuth(const char *nonce) {
-    String msg = String("v1|") + cfg->deviceId + "|" + nonce;
-    uint8_t signedMsg[224];
+    // crypto_sign writes n + 64 bytes into its output buffer, and the nonce
+    // arrives from the network with no length check of its own, so the message
+    // is built into a bounded buffer and refused if it does not fit. A longer
+    // nonce must not be able to write past the stack: 3 + "<device_id>" (47
+    // max) + 1 + "<nonce>" stays at 94 bytes for the API's 43-char nonce.
+    char msg[128];
+    int msgLen = snprintf(msg, sizeof(msg), "v1|%s|%s", cfg->deviceId, nonce);
+    if (msgLen < 0 || (size_t)msgLen >= sizeof(msg)) {
+        Serial.printf("auth: canonical message of %d bytes does not fit, not authenticating\n",
+                      msgLen);
+        return;
+    }
+
+    uint8_t signedMsg[sizeof(msg) + 64];  // covers the longest message that fits
     unsigned long long signedLen = 0;
-    crypto_sign(signedMsg, &signedLen, (const unsigned char *)msg.c_str(), msg.length(), privateKey);
+    crypto_sign(signedMsg, &signedLen, (const unsigned char *)msg, msgLen, privateKey);
 
     unsigned char sigB64[128];
     size_t sigB64Len = 0;

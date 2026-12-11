@@ -52,7 +52,12 @@ void buildNetwork(UiPage &page) {
 
     setRow(page.rows[0], false, "%s", CONFIG_WIFI_SSID);
     setRow(page.rows[1], true, "%ld dBm", rssi);
-    setRow(page.rows[2], false, "IP %s", uplinkLocalIp().toString().c_str());
+    // Octets straight into the row buffer: IPAddress::toString() would build a
+    // String on every redraw of this page, and the render path allocates
+    // nothing on purpose.
+    IPAddress ip = uplinkLocalIp();
+    setRow(page.rows[2], false, "IP %u.%u.%u.%u", (unsigned)ip[0], (unsigned)ip[1],
+           (unsigned)ip[2], (unsigned)ip[3]);
 
     // Bottom row: the round trip, or why there is none.
     long ping = uplinkPingMs();
