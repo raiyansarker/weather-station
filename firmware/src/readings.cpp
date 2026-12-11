@@ -2,11 +2,12 @@
 #include <Wire.h>
 #include <math.h>
 
-#include <Adafruit_AHTX0.h>
 #include <Adafruit_BMP280.h>
 
 #include "readings.h"
 #include "config.h"
+#include "aht20.h"
+#include "plausible.h"
 
 // Temperature and humidity come from the AHT20, barometric pressure from the
 // BMP280 on the same breakout. Both sit on the display's I2C bus: AHT20 at
@@ -16,10 +17,13 @@
 // synthetic curve the firmware used before the drivers existed (which advances
 // with millis(), so it still looks alive on a board with nothing fitted), and a
 // sensor that answered once then fails keeps its last good value.
+//
+// A value is only accepted if it is physically plausible (see plausible.h):
+// a bus fault that reads back as -50 degC / 0 % is not weather, and it must not
+// become the "last good value" that later failures keep serving.
 
 namespace {
 
-Adafruit_AHTX0 aht;
 Adafruit_BMP280 bmp;
 
 bool ahtOk = false;
@@ -48,6 +52,10 @@ float tempC = 23.5f;
 float humPct = 51.0f;
 float presHpa = 1012.8f;
 
+// One Serial line per state change, never one per read.
+bool rejectingAht = false;
+bool rejectingBmp = false;
+
 void synthetic(float &t, float &h, float &p) {
     float s = millis() / 1000.0f;
     t = 23.5f + 0.6f * sinf(s / 37.0f);
@@ -60,7 +68,7 @@ void synthetic(float &t, float &h, float &p) {
 void readingsBegin() {
     Wire.begin(I2C_SDA, I2C_SCL);  // shared with the display, idempotent
 
-    ahtOk = aht.begin(&Wire);
+    ahtOk = aht20Begin();
 
     // 0x76 on most breakouts, 0x77 on the rest; probing both keeps the board
     // working either way.
@@ -90,19 +98,35 @@ void sensorsUpdate() {
     bool gotT = false, gotH = false, gotP = false;  // from this read only
 
     if (ahtOk) {
-        sensors_event_t humidity, temp;
-        if (aht.getEvent(&humidity, &temp)) {
-            t = temp.temperature;
-            h = humidity.relative_humidity;
-            haveRealT = true;
-            haveRealH = true;
-            gotT = gotH = true;
+        float at, ah;
+        if (aht20Read(at, ah)) {
+            if (plausible::ahtFrame(at, ah)) {
+                if (rejectingAht) {
+                    rejectingAht = false;
+                    Serial.println("sensors: aht20 frame plausible again");
+                }
+                t = at;
+                h = ah;
+                haveRealT = true;
+                haveRealH = true;
+                gotT = gotH = true;
+            } else if (!rejectingAht) {
+                // Most often all six data bytes came back zero, which the
+                // transfer function turns into -50.0 degC / 0.0 %: the sensor
+                // answered its address but not with a measurement.
+                rejectingAht = true;
+                Serial.printf("sensors: aht20 frame rejected t=%.1f h=%.1f\n", at, ah);
+            }
         }
+        // Either way the fields keep their last good value: a rejected frame is
+        // never cached and never reaches telemetry, and a NACK or a timeout is
+        // silent here because the "held back" line in uplink.cpp already says
+        // there is no real reading.
     } else if (bmpOk) {
         // The BMP280 is compensated internally with its own temperature, so it
         // is only used for the panel temperature when there is no AHT20.
         float bt = bmp.readTemperature();
-        if (!isnan(bt)) {
+        if (plausible::temperature(bt)) {
             t = bt;
             haveRealT = true;
             gotT = true;
@@ -111,10 +135,19 @@ void sensorsUpdate() {
 
     if (bmpOk) {
         float bp = bmp.readPressure() / 100.0f;  // Pa -> hPa
-        if (!isnan(bp) && bp > 0.0f) {
+        if (plausible::pressure(bp)) {
+            if (rejectingBmp) {
+                rejectingBmp = false;
+                Serial.println("sensors: bmp280 pressure plausible again");
+            }
             p = bp;
             haveRealP = true;
             gotP = true;
+        } else if (!rejectingBmp) {
+            // 0 hPa is the driver's own divide-by-zero answer; the ~620 hPa
+            // readings come from calibration registers that read back as 0xFF.
+            rejectingBmp = true;
+            Serial.printf("sensors: bmp280 pressure rejected %.1f hPa\n", bp);
         }
     }
 
