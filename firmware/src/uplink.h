@@ -29,6 +29,7 @@ void uplinkLoop();
 bool uplinkWifiUp();
 bool uplinkCloudConnected();  // websocket open, maybe not authenticated yet
 bool uplinkCloudAuthed();
+bool uplinkSensorsEnabled();  // are telemetry frames enabled at all in config
 long uplinkPingMs();  // last server-measured RTT, -1 until a fresh sample
 long uplinkRssi();
 IPAddress uplinkLocalIp();

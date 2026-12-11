@@ -323,6 +323,7 @@ long uplinkRssi() { return WiFi.RSSI(); }
 IPAddress uplinkLocalIp() { return WiFi.localIP(); }
 bool uplinkCloudConnected() { return socketUp; }
 bool uplinkCloudAuthed() { return authenticated; }
+bool uplinkSensorsEnabled() { return cfg->sensorsEnabled; }
 
 long uplinkPingMs() {
     if (lastPingMs < 0) return -1;

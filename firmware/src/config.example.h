@@ -6,6 +6,18 @@
 constexpr int I2C_SDA = 22;
 constexpr int I2C_SCL = 21;
 
+// ---- Status LEDs ----
+// One lamp per link state, highest priority first: red, orange, yellow,
+// green. See the "Status LEDs" section of README.md for the ladder.
+// Pins 21/22 are I2C, 1/3 are the serial console, 6-11 are SPI flash,
+// 34-39 cannot drive an output, 0/2/15 are boot strapping pins.
+constexpr int LED_RED_PIN    = 25;
+constexpr int LED_ORANGE_PIN = 26;
+constexpr int LED_YELLOW_PIN = 27;
+constexpr int LED_GREEN_PIN  = 32;
+// true: anode to the pin through a resistor, cathode to GND
+constexpr bool LED_ACTIVE_HIGH = true;
+
 // ---- Timing ----
 constexpr unsigned long DISPLAY_UPDATE_MS = 1000;  // live refresh of the visible screen
 constexpr unsigned long SCREEN_DWELL_MS  = 5000;  // time each screen stays up

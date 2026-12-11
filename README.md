@@ -51,6 +51,31 @@ cd demo-device && go run . -config config.yaml
 cd firmware && pio run && pio run -t upload
 ```
 
+## Status LEDs
+
+Four lamps on the device show how far the uplink has got, so a board on a roof can be diagnosed without a serial console. Exactly one lamp is lit at a time, and the rungs are checked in order — the first failing one wins.
+
+| LED | Pattern | Meaning |
+| --- | --- | --- |
+| red | solid | no Wi-Fi |
+| orange | blink, 500 ms | Wi-Fi up, WebSocket down or reconnecting |
+| yellow | solid | WebSocket open, not authenticated yet (challenge unanswered or signature rejected) |
+| yellow | blink, 150 ms | authenticated, but no live sensor readings — telemetry is held back until the AHT20 and BMP280 answer |
+| green | solid | authenticated, sensors live, telemetry flowing |
+
+Orange versus yellow blink is the distinction worth remembering: the link is either still coming up, or it is up and the device simply has no real measurements to send.
+
+Pins are set in `firmware/src/config.h` (`config.example.h` is the tracked template):
+
+| Colour | GPIO |
+| --- | --- |
+| red | 25 |
+| orange | 26 |
+| yellow | 27 |
+| green | 32 |
+
+Each LED is wired anode to the GPIO through a series resistor (330–470 Ω) and cathode to GND, i.e. active high; set `LED_ACTIVE_HIGH` to `false` for the opposite wiring. Those pins are chosen to stay clear of the I2C bus (21/22), the serial console (1/3), SPI flash (6–11), the input-only pins (34–39) and the boot strapping pins (0/2/15). A board with no LEDs builds unchanged with `-DLEDS_ENABLED=0` in the `build_flags` of `firmware/platformio.ini`, which turns every call into a no-op.
+
 ## Current state
 
 - Firmware reads an AHT20 (temperature, humidity) and a BMP280 (pressure) over I2C; a board without them falls back to the old synthetic curve for the OLED only, telemetry frames are held back until the sensors are live, and `light_level` is always `0` because no light sensor is fitted.

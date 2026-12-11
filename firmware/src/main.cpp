@@ -5,6 +5,7 @@
 #include "config_generated.h"
 #include "screens.h"
 #include "readings.h"
+#include "leds.h"
 #include "ui.h"
 
 static void fillConfig(DeviceConfig &cfg) {
@@ -32,6 +33,7 @@ void setup() {
     Serial.begin(115200);
 
     displayInit();
+    ledsInit();
     readingsBegin();  // AHT20 + BMP280 on the same I2C bus as the display
 
     fillConfig(cfg);
@@ -46,6 +48,9 @@ void setup() {
 
 void loop() {
     uplinkLoop();
+
+    // Every pass, not just on the display tick: this times its own blink.
+    ledsUpdate();
 
     // The NETWORK page animates while Wi-Fi is down; everything else is
     // redrawn on the slow tick.
