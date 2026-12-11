@@ -221,24 +221,41 @@ func (q *Queries) DeleteWifiReadingsByDevice(ctx context.Context, deviceID strin
 }
 
 const getDailyStationSummaries = `-- name: GetDailyStationSummaries :many
-SELECT (date_trunc('day', r.recorded_at AT TIME ZONE $1::text) AT TIME ZONE $1::text)::timestamptz AS bucket_start,
-       r.device_id,
-       avg(r.temperature_c)::double precision AS temperature_mean,
-       min(r.temperature_c)::double precision AS temperature_min,
-       max(r.temperature_c)::double precision AS temperature_max,
-       avg(r.relative_humidity_pct)::double precision AS humidity_mean,
-       min(r.relative_humidity_pct)::double precision AS humidity_min,
-       max(r.relative_humidity_pct)::double precision AS humidity_max,
-       avg(r.pressure_hpa)::double precision AS pressure_mean,
-       min(r.pressure_hpa)::double precision AS pressure_min,
-       max(r.pressure_hpa)::double precision AS pressure_max,
-       count(*)::bigint AS samples
-FROM weather_readings r
-JOIN devices d ON d.id = r.device_id
-WHERE d.status = 'active'
-  AND r.recorded_at >= $2::timestamptz
-  AND r.recorded_at < $3::timestamptz
-GROUP BY 1, 2
+WITH readings AS (
+    SELECT date_trunc('day', r.recorded_at AT TIME ZONE $1::text) AS bucket_local,
+           r.device_id,
+           r.temperature_c,
+           r.relative_humidity_pct,
+           r.pressure_hpa,
+           -- Plausibility bounds for the public API only. AHT20 read failures
+           -- land as -50 °C / 0 %, and a failing BMP280 reports ~620 hPa; such
+           -- rows would otherwise poison every mean/min/max here. Admin
+           -- endpoints keep returning the raw rows: nothing else filters.
+           (r.temperature_c BETWEEN -40 AND 60
+               AND r.relative_humidity_pct > 0 AND r.relative_humidity_pct <= 100
+               AND r.pressure_hpa BETWEEN 800 AND 1100) AS is_valid
+    FROM weather_readings r
+    JOIN devices d ON d.id = r.device_id
+    WHERE d.status = 'active'
+      AND r.recorded_at >= $2::timestamptz
+      AND r.recorded_at < $3::timestamptz
+)
+SELECT (bucket_local AT TIME ZONE $1::text)::timestamptz AS bucket_start,
+       device_id,
+       (avg(temperature_c) FILTER (WHERE is_valid))::double precision AS temperature_mean,
+       (min(temperature_c) FILTER (WHERE is_valid))::double precision AS temperature_min,
+       (max(temperature_c) FILTER (WHERE is_valid))::double precision AS temperature_max,
+       (avg(relative_humidity_pct) FILTER (WHERE is_valid))::double precision AS humidity_mean,
+       (min(relative_humidity_pct) FILTER (WHERE is_valid))::double precision AS humidity_min,
+       (max(relative_humidity_pct) FILTER (WHERE is_valid))::double precision AS humidity_max,
+       (avg(pressure_hpa) FILTER (WHERE is_valid))::double precision AS pressure_mean,
+       (min(pressure_hpa) FILTER (WHERE is_valid))::double precision AS pressure_min,
+       (max(pressure_hpa) FILTER (WHERE is_valid))::double precision AS pressure_max,
+       count(*) FILTER (WHERE is_valid) AS samples,
+       count(*) FILTER (WHERE NOT is_valid) AS rejected
+FROM readings
+GROUP BY bucket_local, device_id
+HAVING count(*) FILTER (WHERE is_valid) > 0
 ORDER BY 1 ASC, 2 ASC
 `
 
@@ -261,9 +278,12 @@ type GetDailyStationSummariesRow struct {
 	PressureMin     float64            `json:"pressure_min"`
 	PressureMax     float64            `json:"pressure_max"`
 	Samples         int64              `json:"samples"`
+	Rejected        int64              `json:"rejected"`
 }
 
-// Same shape as GetHourlyStationSummaries with local-day buckets.
+// Same shape as GetHourlyStationSummaries with local-day buckets: implied rows
+// only, FILTER (WHERE is_valid) on every aggregate, HAVING drops stations with
+// nothing valid, and rejected counts the dropped readings.
 func (q *Queries) GetDailyStationSummaries(ctx context.Context, arg GetDailyStationSummariesParams) ([]GetDailyStationSummariesRow, error) {
 	rows, err := q.db.Query(ctx, getDailyStationSummaries, arg.Tz, arg.FromTime, arg.ToTime)
 	if err != nil {
@@ -286,6 +306,7 @@ func (q *Queries) GetDailyStationSummaries(ctx context.Context, arg GetDailyStat
 			&i.PressureMin,
 			&i.PressureMax,
 			&i.Samples,
+			&i.Rejected,
 		); err != nil {
 			return nil, err
 		}
@@ -354,24 +375,41 @@ func (q *Queries) GetDeviceByID(ctx context.Context, id string) (Device, error) 
 }
 
 const getHourlyStationSummaries = `-- name: GetHourlyStationSummaries :many
-SELECT (date_trunc('hour', r.recorded_at AT TIME ZONE $1::text) AT TIME ZONE $1::text)::timestamptz AS bucket_start,
-       r.device_id,
-       avg(r.temperature_c)::double precision AS temperature_mean,
-       min(r.temperature_c)::double precision AS temperature_min,
-       max(r.temperature_c)::double precision AS temperature_max,
-       avg(r.relative_humidity_pct)::double precision AS humidity_mean,
-       min(r.relative_humidity_pct)::double precision AS humidity_min,
-       max(r.relative_humidity_pct)::double precision AS humidity_max,
-       avg(r.pressure_hpa)::double precision AS pressure_mean,
-       min(r.pressure_hpa)::double precision AS pressure_min,
-       max(r.pressure_hpa)::double precision AS pressure_max,
-       count(*)::bigint AS samples
-FROM weather_readings r
-JOIN devices d ON d.id = r.device_id
-WHERE d.status = 'active'
-  AND r.recorded_at >= $2::timestamptz
-  AND r.recorded_at < $3::timestamptz
-GROUP BY 1, 2
+WITH readings AS (
+    SELECT date_trunc('hour', r.recorded_at AT TIME ZONE $1::text) AS bucket_local,
+           r.device_id,
+           r.temperature_c,
+           r.relative_humidity_pct,
+           r.pressure_hpa,
+           -- Plausibility bounds for the public API only. AHT20 read failures
+           -- land as -50 °C / 0 %, and a failing BMP280 reports ~620 hPa; such
+           -- rows would otherwise poison every mean/min/max here. Admin
+           -- endpoints keep returning the raw rows: nothing else filters.
+           (r.temperature_c BETWEEN -40 AND 60
+               AND r.relative_humidity_pct > 0 AND r.relative_humidity_pct <= 100
+               AND r.pressure_hpa BETWEEN 800 AND 1100) AS is_valid
+    FROM weather_readings r
+    JOIN devices d ON d.id = r.device_id
+    WHERE d.status = 'active'
+      AND r.recorded_at >= $2::timestamptz
+      AND r.recorded_at < $3::timestamptz
+)
+SELECT (bucket_local AT TIME ZONE $1::text)::timestamptz AS bucket_start,
+       device_id,
+       (avg(temperature_c) FILTER (WHERE is_valid))::double precision AS temperature_mean,
+       (min(temperature_c) FILTER (WHERE is_valid))::double precision AS temperature_min,
+       (max(temperature_c) FILTER (WHERE is_valid))::double precision AS temperature_max,
+       (avg(relative_humidity_pct) FILTER (WHERE is_valid))::double precision AS humidity_mean,
+       (min(relative_humidity_pct) FILTER (WHERE is_valid))::double precision AS humidity_min,
+       (max(relative_humidity_pct) FILTER (WHERE is_valid))::double precision AS humidity_max,
+       (avg(pressure_hpa) FILTER (WHERE is_valid))::double precision AS pressure_mean,
+       (min(pressure_hpa) FILTER (WHERE is_valid))::double precision AS pressure_min,
+       (max(pressure_hpa) FILTER (WHERE is_valid))::double precision AS pressure_max,
+       count(*) FILTER (WHERE is_valid) AS samples,
+       count(*) FILTER (WHERE NOT is_valid) AS rejected
+FROM readings
+GROUP BY bucket_local, device_id
+HAVING count(*) FILTER (WHERE is_valid) > 0
 ORDER BY 1 ASC, 2 ASC
 `
 
@@ -394,12 +432,19 @@ type GetHourlyStationSummariesRow struct {
 	PressureMin     float64            `json:"pressure_min"`
 	PressureMax     float64            `json:"pressure_max"`
 	Samples         int64              `json:"samples"`
+	Rejected        int64              `json:"rejected"`
 }
 
 // Stage one of the two-stage mean: one row per (local-hour bucket, station).
 // date_trunc runs on the STATION_TZ wall clock so bucket edges are local hours;
 // the result is converted back to timestamptz. The handler averages the
 // per-station means (stage two) so a chatty station cannot outvote a quiet one.
+//
+// Implausible readings never enter an aggregate: every avg/min/max carries
+// FILTER (WHERE is_valid), samples counts only the readings that were summed,
+// rejected counts the ones dropped, and HAVING removes a station that has
+// nothing valid left in the bucket so it cannot inflate the station count or
+// emit NULL stats. Bounds and rationale: see the is_valid predicate below.
 func (q *Queries) GetHourlyStationSummaries(ctx context.Context, arg GetHourlyStationSummariesParams) ([]GetHourlyStationSummariesRow, error) {
 	rows, err := q.db.Query(ctx, getHourlyStationSummaries, arg.Tz, arg.FromTime, arg.ToTime)
 	if err != nil {
@@ -422,6 +467,7 @@ func (q *Queries) GetHourlyStationSummaries(ctx context.Context, arg GetHourlySt
 			&i.PressureMin,
 			&i.PressureMax,
 			&i.Samples,
+			&i.Rejected,
 		); err != nil {
 			return nil, err
 		}
@@ -434,24 +480,40 @@ func (q *Queries) GetHourlyStationSummaries(ctx context.Context, arg GetHourlySt
 }
 
 const getLatestReadingsPerActiveDevice = `-- name: GetLatestReadingsPerActiveDevice :many
+WITH active_readings AS (
+    SELECT r.device_id,
+           r.recorded_at,
+           r.temperature_c,
+           r.relative_humidity_pct,
+           r.pressure_hpa,
+           -- Plausibility bounds for the public API only. AHT20 read failures
+           -- land as -50 °C / 0 %, and a failing BMP280 reports ~620 hPa; such
+           -- rows would otherwise headline /current and poison every bucket.
+           -- Admin endpoints keep returning the raw rows: nothing else filters.
+           (r.temperature_c BETWEEN -40 AND 60
+               AND r.relative_humidity_pct > 0 AND r.relative_humidity_pct <= 100
+               AND r.pressure_hpa BETWEEN 800 AND 1100) AS is_valid
+    FROM weather_readings r
+    JOIN devices d ON d.id = r.device_id
+    WHERE d.status = 'active'
+)
 SELECT latest.device_id,
        latest.recorded_at,
        latest.temperature_c,
        latest.relative_humidity_pct,
        latest.pressure_hpa
 FROM (
-    SELECT DISTINCT ON (r.device_id)
-        r.device_id,
-        r.recorded_at,
-        r.temperature_c,
-        r.relative_humidity_pct,
-        r.pressure_hpa
-    FROM weather_readings r
-    JOIN devices d ON d.id = r.device_id
-    WHERE d.status = 'active'
-    ORDER BY r.device_id, r.recorded_at DESC
+    SELECT DISTINCT ON (a.device_id)
+        a.device_id,
+        a.recorded_at,
+        a.temperature_c,
+        a.relative_humidity_pct,
+        a.pressure_hpa
+    FROM active_readings a
+    WHERE a.is_valid
+      AND a.recorded_at >= $1::timestamptz
+    ORDER BY a.device_id, a.recorded_at DESC
 ) AS latest
-WHERE latest.recorded_at >= $1::timestamptz
 ORDER BY latest.recorded_at DESC
 `
 
@@ -463,8 +525,11 @@ type GetLatestReadingsPerActiveDeviceRow struct {
 	PressureHpa         float64            `json:"pressure_hpa"`
 }
 
-// DISTINCT ON picks each active station's own newest reading; the outer filter
-// then drops stations that have not reported inside the live window.
+// DISTINCT ON picks each active station's own newest *plausible* reading, so a
+// read-failure frame can never be the value /current headlines: an invalid
+// newest frame is skipped and the station's previous valid reading is used.
+// The outer filter then drops stations that have not reported inside the live
+// window. Bounds and rationale: see the is_valid predicate below.
 func (q *Queries) GetLatestReadingsPerActiveDevice(ctx context.Context, since pgtype.Timestamptz) ([]GetLatestReadingsPerActiveDeviceRow, error) {
 	rows, err := q.db.Query(ctx, getLatestReadingsPerActiveDevice, since)
 	if err != nil {

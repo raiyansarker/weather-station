@@ -7,7 +7,8 @@ import "time"
 // SSID or key ever appears in these payloads.
 
 // PublicNetwork is the fixed network-level context returned with public
-// payloads. Only Stations and StationsReporting are dynamic.
+// payloads. Only Stations and StationsReporting are dynamic; StationsReporting
+// counts stations whose live reading passed the plausibility filter.
 type PublicNetwork struct {
 	Name              string   `json:"name" example:"Weather Station Network"`
 	Stations          int      `json:"stations" example:"3"`
@@ -55,12 +56,17 @@ type PublicBucketStat struct {
 	Max  float64 `json:"max" example:"31.0"`
 }
 
-// PublicBucket is one resolved time bucket. Buckets with no readings are
+// PublicBucket is one resolved time bucket. Buckets with no valid readings are
 // omitted entirely.
 type PublicBucket struct {
-	Start       time.Time        `json:"start" example:"2026-10-04T00:00:00+06:00"`
-	Stations    int              `json:"stations" example:"2"`
+	Start    time.Time `json:"start" example:"2026-10-04T00:00:00+06:00"`
+	Stations int       `json:"stations" example:"2"`
+	// Samples counts the readings that were aggregated; Rejected counts the
+	// ones dropped as implausible. Both cover only stations that had at least
+	// one valid reading in this bucket: a station whose whole bucket is
+	// implausible contributes no row, so its readings appear in neither count.
 	Samples     int              `json:"samples" example:"47"`
+	Rejected    int              `json:"rejected" example:"3"`
 	Temperature PublicBucketStat `json:"temperature"`
 	Humidity    PublicBucketStat `json:"humidity"`
 	Pressure    PublicBucketStat `json:"pressure"`

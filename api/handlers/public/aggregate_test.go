@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/raiyan/weather-station/api/database"
+	"github.com/raiyan/weather-station/api/models"
 )
 
 func TestParseRange(t *testing.T) {
@@ -131,11 +132,24 @@ func TestMergeBucketsWeightsStationsEqually(t *testing.T) {
 func TestMergeBucketsGroupsAndSortsByStart(t *testing.T) {
 	older := time.Date(2026, 10, 8, 18, 0, 0, 0, time.UTC)
 	newer := older.Add(24 * time.Hour)
-	got := mergeBuckets([]stationBucket{
-		{Start: newer, Samples: 2, Temperature: stationStat{Mean: 30, Min: 30, Max: 30}},
-		{Start: older, Samples: 1, Temperature: stationStat{Mean: 10, Min: 10, Max: 10}},
-		{Start: newer, Samples: 4, Temperature: stationStat{Mean: 20, Min: 20, Max: 20}},
-	})
+	plausible := func(temp float64) stationBucket {
+		return stationBucket{
+			Temperature: stationStat{Mean: temp, Min: temp, Max: temp},
+			Humidity:    stationStat{Mean: 60, Min: 60, Max: 60},
+			Pressure:    stationStat{Mean: 1010, Min: 1010, Max: 1010},
+		}
+	}
+	second := plausible(30)
+	second.Start = newer
+	second.Samples = 2
+	first := plausible(10)
+	first.Start = older
+	first.Samples = 1
+	third := plausible(20)
+	third.Start = newer
+	third.Samples = 4
+
+	got := mergeBuckets([]stationBucket{second, first, third})
 
 	if len(got) != 2 {
 		t.Fatalf("buckets = %d, want 2", len(got))
@@ -240,5 +254,114 @@ func TestCacheRespectsTTL(t *testing.T) {
 	}
 	if _, _, ok := cache.Get("readings:day", now); ok {
 		t.Fatal("unknown key reported a hit")
+	}
+}
+
+func TestIsPlausibleReading(t *testing.T) {
+	cases := []struct {
+		name        string
+		temperature float64
+		humidity    float64
+		pressure    float64
+		want        bool
+	}{
+		{"ordinary reading", 28.2, 66, 1010.8, true},
+		{"AHT20 read failure frame", -50, 0, 1010.8, false},
+		{"0 % humidity sentinel alone", 25, 0, 1010.8, false},
+		{"broken BMP280 pressure", 25, 60, 619.8, false},
+		{"coldest allowed", -40, 60, 1010, true},
+		{"coldest allowed minus a tenth", -40.1, 60, 1010, false},
+		{"hottest allowed", 60, 60, 1010, true},
+		{"hottest allowed plus a tenth", 60.1, 60, 1010, false},
+		{"driest allowed", 25, 0.1, 1010, true},
+		{"saturated but allowed", 25, 100, 1010, true},
+		{"over saturation", 25, 100.1, 1010, false},
+		{"lowest pressure allowed", 25, 60, 800, true},
+		{"below the pressure floor", 25, 60, 799.9, false},
+		{"highest pressure allowed", 25, 60, 1100, true},
+		{"above the pressure ceiling", 25, 60, 1100.1, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := IsPlausibleReading(tc.temperature, tc.humidity, tc.pressure); got != tc.want {
+				t.Fatalf("IsPlausibleReading(%v, %v, %v) = %v, want %v",
+					tc.temperature, tc.humidity, tc.pressure, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestPlausibleReadingsDropsSentinels(t *testing.T) {
+	now := time.Date(2026, 10, 10, 12, 0, 0, 0, time.UTC)
+	rows := []database.GetLatestReadingsPerActiveDeviceRow{
+		{DeviceID: "a", RecordedAt: pgtype.Timestamptz{Time: now, Valid: true}, TemperatureC: 28.2, RelativeHumidityPct: 66, PressureHpa: 1010.8},
+		{DeviceID: "b", RecordedAt: pgtype.Timestamptz{Time: now, Valid: true}, TemperatureC: -50, RelativeHumidityPct: 0, PressureHpa: 1010.8},
+		{DeviceID: "c", RecordedAt: pgtype.Timestamptz{Time: now, Valid: true}, TemperatureC: 25, RelativeHumidityPct: 60, PressureHpa: 619.8},
+	}
+	got := plausibleReadings(rows)
+	if len(got) != 1 || got[0].DeviceID != "a" {
+		t.Fatalf("kept %d rows, want only the plausible one", len(got))
+	}
+}
+
+// TestMergeBucketsDropsImplausibleStationRows proves a summary carrying sentinel
+// extremes cannot reach the bucket stats or the station count, and that its
+// readings are reported as rejected rather than samples.
+func TestMergeBucketsDropsImplausibleStationRows(t *testing.T) {
+	start := time.Date(2026, 10, 9, 18, 0, 0, 0, time.UTC)
+	good := stationBucket{
+		Start:       start,
+		Samples:     70,
+		Rejected:    2,
+		Temperature: stationStat{Mean: 28, Min: 20, Max: 34},
+		Humidity:    stationStat{Mean: 60, Min: 55, Max: 65},
+		Pressure:    stationStat{Mean: 1012, Min: 1011, Max: 1014},
+	}
+	// What a station row looks like if read-failure frames were aggregated:
+	// -50 °C, 0 % and 619.8 hPa would drag every statistic with them.
+	poisoned := stationBucket{
+		Start:       start,
+		Samples:     40,
+		Temperature: stationStat{Mean: 12.3, Min: -50, Max: 31},
+		Humidity:    stationStat{Mean: 40, Min: 0, Max: 88},
+		Pressure:    stationStat{Mean: 844.6, Min: 619.8, Max: 1014.2},
+	}
+
+	got := mergeBuckets([]stationBucket{good, poisoned})
+	if len(got) != 1 {
+		t.Fatalf("buckets = %d, want 1", len(got))
+	}
+	b := got[0]
+	if b.Stations != 1 {
+		t.Fatalf("stations = %d, want 1: the poisoned station must not be counted", b.Stations)
+	}
+	if b.Samples != 70 {
+		t.Fatalf("samples = %d, want 70: only plausible readings are aggregated", b.Samples)
+	}
+	if b.Rejected != 42 {
+		t.Fatalf("rejected = %d, want 42 (2 dropped + the 40 from the poisoned station)", b.Rejected)
+	}
+	if want := (models.PublicBucketStat{Mean: 28, Min: 20, Max: 34}); b.Temperature != want {
+		t.Fatalf("temperature = %+v, want %+v (no -50 anywhere)", b.Temperature, want)
+	}
+	if want := (models.PublicBucketStat{Mean: 60, Min: 55, Max: 65}); b.Humidity != want {
+		t.Fatalf("humidity = %+v, want %+v (no 0 anywhere)", b.Humidity, want)
+	}
+	if want := (models.PublicBucketStat{Mean: 1012, Min: 1011, Max: 1014}); b.Pressure != want {
+		t.Fatalf("pressure = %+v, want %+v (no 619.8 anywhere)", b.Pressure, want)
+	}
+}
+
+func TestMergeBucketsOmitsBucketWhenNoStationIsPlausible(t *testing.T) {
+	start := time.Date(2026, 10, 9, 18, 0, 0, 0, time.UTC)
+	poisoned := stationBucket{
+		Start:       start,
+		Samples:     40,
+		Temperature: stationStat{Mean: -50, Min: -50, Max: -50},
+		Humidity:    stationStat{Mean: 0, Min: 0, Max: 0},
+		Pressure:    stationStat{Mean: 1010, Min: 1010, Max: 1010},
+	}
+	if got := mergeBuckets([]stationBucket{poisoned}); len(got) != 0 {
+		t.Fatalf("buckets = %+v, want none: a bucket with no valid readings is omitted", got)
 	}
 }
