@@ -55,7 +55,7 @@ Protocol details, frame schemas and error handling: [websocket-protocol.md](webs
 | Postgres | `5432` in the default DSN | `api/config/config.go` |
 | Admin dev server | `5173` | `admin/vite.config.ts` |
 | Admin dev proxy | `/api` and `/health` → `http://localhost:8000` | `admin/vite.config.ts` |
-| Viewer dev server | `3000` via `npm run dev` (`vite --port 3000`); `vite.config.ts` declares `5174` | `viewer/package.json`, `viewer/vite.config.ts` |
+| Viewer dev server | `3000` via `bun run dev` (`vite --port 3000`); `vite.config.ts` declares `5174` | `viewer/package.json`, `viewer/vite.config.ts` |
 | Device WebSocket | `80` for `ws://`, `443` for `wss://`, or the explicit port in the URL | `firmware/scripts/gen_config.py` |
 
 The firmware derives host, port, path and TLS flag from `api.websocket_url` at build time; no port is hardcoded in the C++ sources.
