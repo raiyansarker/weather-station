@@ -9,7 +9,7 @@ Dependencies:
 | U8g2 | `olikraus/U8g2` |
 | ArduinoJson | `bblanchon/ArduinoJson`, built with `-DARDUINOJSON_USE_LONG_LONG=1` (a millisecond timestamp needs 64 bits) |
 | WebSockets | `links2004/WebSockets` |
-| AHT20 driver | in-tree at `src/aht20.cpp`, temperature and humidity, every wait bounded |
+| SparkFun AHT20 | `sparkfun/SparkFun Qwiic Humidity AHT20`, temperature and humidity |
 | Adafruit BMP280 | `adafruit/Adafruit BMP280 Library`, barometric pressure |
 | TweetNaCl | vendored at `firmware/lib/tweetnacl` |
 
@@ -166,12 +166,12 @@ The station reads an AHT20 + BMP280 breakout: temperature and humidity from the 
 
 | Sensor | Address | Register level |
 | --- | --- | --- |
-| AHT20 | `0x38` | `aht20.cpp` (bounded waits, no Adafruit driver) |
+| AHT20 | `0x38` | `AHT20` from SparkFun's Qwiic library, driven with a deadline |
 | BMP280 | `0x76`, probed first, then `0x77` | `Adafruit_BMP280` |
 
-`readings.cpp` caches the values and refreshes them at most every `SENSOR_READ_MS = 2000` ms; the getters the screens and the telemetry path use never touch the bus. A field whose sensor never answered keeps showing the synthetic curve from `millis()`, so a board with nothing fitted still shows something plausible, and a sensor that answered once then fails keeps its last good value instead of jumping to the curve. `setup()` logs what was found: `sensors: aht20=ok bmp280=missing`.
+`readings.cpp` caches the values and refreshes them at most every `SENSOR_READ_MS = 2000` ms; the getters the screens and the telemetry path use never touch the bus. A field whose sensor never answered keeps showing the synthetic curve from `millis()`, so a board with nothing fitted still shows something plausible, and a sensor that answered once then fails keeps its last good value instead of jumping to the curve. `setup()` logs what was found: `sensors: aht20=ok bmp280=missing`, plus `i2c: aht20 status byte 0x..` when the AHT20 does not start, and an `i2c: scan ...` line listing every address that answers on the shared bus (nothing between 0x08 and 0x77 means the bus itself, not the driver, is the problem).
 
-The AHT20 is driven by `aht20.cpp` rather than by the Adafruit AHTX0 library, because that library waits for the sensor's BUSY bit with no deadline: `while (getStatus() & AHTX0_STATUS_BUSY)`, and its `getStatus()` returns `0xFF` — BUSY set — whenever the read fails, so a sensor that ACKs its address but not its registers spins the loop task forever, at boot as well as on every read. Every wait here has a deadline (`MEASURE_TIMEOUT_MS = 100`, the datasheet's 80 ms plus margin) and every transaction sits behind the 50 ms Wire timeout, so a broken sensor fails the read instead of hanging the device. Frame decoding is `aht20DecodeFrame()` in `aht20_frame.h`, which refuses a frame whose status byte still has BUSY set.
+The AHT20 is read through SparkFun's Qwiic library, but not through its convenience getters: `getTemperature()` and `getHumidity()` each trigger their own measurement behind an unbounded `while (isBusy())`, which is the same class of hang that got the Adafruit driver removed. `readAhtFrame()` in `readings.cpp` drives the sequence instead — `available()` triggers one measurement, the wait is capped at `AHT20_WAIT_MS = 120` ms, and both values then come out of that same frame, because `readData()` marks them fresh so the getters do not measure again. The library's own `begin()` is already bounded (100 ms) and pings the address twice before giving up.
 
 The synthetic curve is panel-only. `readingsAllReal()` is true only when all three values came from the hardware and the newest fully real read is younger than `SENSOR_STALE_MS = 15000` ms, and `sendTelemetry` returns early otherwise: the API stores a missing field as `0`, so a synthesized number would be persisted as if it had been measured. The Serial log says `telemetry: held back, no real sensor readings yet` and `telemetry: sending, sensors are live` on the transitions.
 

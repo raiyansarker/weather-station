@@ -3,10 +3,10 @@
 #include <math.h>
 
 #include <Adafruit_BMP280.h>
+#include <SparkFun_Qwiic_Humidity_AHT20.h>
 
 #include "readings.h"
 #include "config.h"
-#include "aht20.h"
 #include "plausible.h"
 
 // Temperature and humidity come from the AHT20, barometric pressure from the
@@ -24,6 +24,7 @@
 
 namespace {
 
+AHT20 aht;
 Adafruit_BMP280 bmp;
 
 bool ahtOk = false;
@@ -32,6 +33,11 @@ bool bmpOk = false;
 // AHT20 needs ~80 ms per measurement; 2 s is plenty for a weather station and
 // keeps the bus and the display loop free.
 constexpr unsigned long SENSOR_READ_MS = 2000;
+
+// The datasheet allows 80 ms for a conversion; poll a little past that and then
+// give up, so a half-dead sensor costs a stalled frame rather than the loop.
+constexpr unsigned long AHT20_WAIT_MS = 120;
+constexpr unsigned long AHT20_POLL_MS = 5;
 
 // A real value older than this is no longer a measurement of now, so telemetry
 // stops using it.
@@ -56,6 +62,40 @@ float presHpa = 1012.8f;
 bool rejectingAht = false;
 bool rejectingBmp = false;
 
+// SparkFun's getTemperature() and getHumidity() each start their own
+// measurement behind an unbounded `while (isBusy())`, so the sequence is driven
+// here instead: available() triggers one measurement, the wait has a deadline,
+// and both values then come out of that single frame (readData() has already
+// marked them fresh, so the getters do not measure again).
+bool readAhtFrame(float &t, float &h) {
+    unsigned long start = millis();
+    while (millis() - start < AHT20_WAIT_MS) {
+        if (aht.available()) {
+            t = aht.getTemperature();
+            h = aht.getHumidity();
+            return true;
+        }
+        delay(AHT20_POLL_MS);
+    }
+    return false;
+}
+
+// Boot-time probe of the shared bus: the one line that says whether a device
+// answers at all, which is exactly what a "missing" sensor report needs.
+void logI2cScan() {
+    Serial.print("i2c: scan");
+    int found = 0;
+    for (uint8_t addr = 0x08; addr < 0x78; addr++) {
+        Wire.beginTransmission(addr);
+        if (Wire.endTransmission() == 0) {
+            Serial.printf(" 0x%02X", addr);
+            found++;
+        }
+    }
+    if (found == 0) Serial.print(" (nothing answered)");
+    Serial.println();
+}
+
 void synthetic(float &t, float &h, float &p) {
     float s = millis() / 1000.0f;
     t = 23.5f + 0.6f * sinf(s / 37.0f);
@@ -68,7 +108,7 @@ void synthetic(float &t, float &h, float &p) {
 void readingsBegin() {
     Wire.begin(I2C_SDA, I2C_SCL);  // shared with the display, idempotent
 
-    ahtOk = aht20Begin();
+    ahtOk = aht.begin(Wire);
 
     // 0x76 on most breakouts, 0x77 on the rest; probing both keeps the board
     // working either way.
@@ -76,6 +116,8 @@ void readingsBegin() {
 
     Serial.printf("sensors: aht20=%s bmp280=%s\n",
                   ahtOk ? "ok" : "missing", bmpOk ? "ok" : "missing");
+    if (!ahtOk) Serial.printf("i2c: aht20 status byte 0x%02X (0x38)\n", aht.getStatus());
+    logI2cScan();
 
     haveRead = false;  // prime the cache now, not on the next tick
     sensorsUpdate();
@@ -99,7 +141,7 @@ void sensorsUpdate() {
 
     if (ahtOk) {
         float at, ah;
-        if (aht20Read(at, ah)) {
+        if (readAhtFrame(at, ah)) {
             if (plausible::ahtFrame(at, ah)) {
                 if (rejectingAht) {
                     rejectingAht = false;
