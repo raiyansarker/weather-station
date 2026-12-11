@@ -75,30 +75,30 @@
         "properties": {
           "name": { "type": "string" },
           "stations": { "type": "integer", "description": "Devices with status = active" },
-          "stations_reporting": { "type": "integer", "description": "Stations with a valid, plausible reading inside PUBLIC_LIVE_WINDOW" },
+          "stations_reporting": { "type": "integer", "description": "Stations with at least one plausible live metric, so it can be non-zero while a metric is null" },
           "sensors": { "type": "array", "items": { "type": "string" } },
           "cadence_minutes": { "type": "integer" },
           "timezone": { "type": "string", "description": "STATION_TZ, the zone daily buckets are cut in" }
         }
       },
-      "PublicStat": {
+      "PublicMetricStat": {
         "type": "object",
-        "description": "Mean/min/max across stations (one value per station).",
+        "description": "One metric's live summary: mean/min/max across each contributing station's newest valid value FOR THAT METRIC. Metrics are validated independently, so the three can come from different stations at different timestamps.",
         "properties": {
           "mean": { "type": "number" },
           "min": { "type": "number" },
-          "max": { "type": "number" }
+          "max": { "type": "number" },
+          "stations": { "type": "integer", "description": "Stations that contributed this metric" }
         }
       },
       "PublicCurrent": {
         "type": "object",
-        "description": "Live snapshot. The stat fields and recorded_at are omitted when no station is reporting, so a stale payload never carries misleading zeroes.",
+        "description": "Live snapshot, judged per metric. Each metric is a nullable object: null means no station currently has a valid value for it, and the key is always present. recorded_at is null when no metric has any live value.",
         "properties": {
-          "recorded_at": { "type": "string", "format": "date-time", "description": "Newest reading time used" },
-          "temperature_c": { "$ref": "#/components/schemas/PublicStat" },
-          "relative_humidity_pct": { "$ref": "#/components/schemas/PublicStat" },
-          "pressure_hpa": { "$ref": "#/components/schemas/PublicStat" },
-          "stations": { "type": "integer" }
+          "recorded_at": { "type": "string", "format": "date-time", "nullable": true, "description": "Newest timestamp among the readings that contributed" },
+          "temperature_c": { "nullable": true, "allOf": [{ "$ref": "#/components/schemas/PublicMetricStat" }] },
+          "relative_humidity_pct": { "nullable": true, "allOf": [{ "$ref": "#/components/schemas/PublicMetricStat" }] },
+          "pressure_hpa": { "nullable": true, "allOf": [{ "$ref": "#/components/schemas/PublicMetricStat" }] }
         }
       },
       "PublicCurrentResponse": {
@@ -107,29 +107,30 @@
           "network": { "$ref": "#/components/schemas/PublicNetwork" },
           "current": { "$ref": "#/components/schemas/PublicCurrent" },
           "observing_since": { "type": "string", "format": "date-time", "nullable": true, "description": "Oldest stored reading, omitted when none" },
-          "stale": { "type": "boolean", "description": "True when no station reported inside the live window" },
+          "stale": { "type": "boolean", "description": "True when no metric has any live value" },
           "generated_at": { "type": "string", "format": "date-time" }
         }
       },
       "PublicBucketStat": {
         "type": "object",
-        "description": "mean is the mean of the per-station means (a station counts once however often it samples); min and max are the extremes over the bucket's valid raw readings. Implausible readings (temperature outside -40..60 C, humidity at or below 0 or above 100 %, pressure outside 800..1100 hPa) never enter any of the three.",
+        "description": "One metric inside one bucket. mean is the mean of the per-station means for this metric (a station counts once however often it samples); min and max are the extremes over this metric's valid readings; samples counts those readings; rejected counts the ones dropped for this metric alone; stations counts the stations that contributed it.",
         "properties": {
           "mean": { "type": "number" },
           "min": { "type": "number" },
-          "max": { "type": "number" }
+          "max": { "type": "number" },
+          "stations": { "type": "integer" },
+          "samples": { "type": "integer" },
+          "rejected": { "type": "integer" }
         }
       },
       "PublicBucket": {
         "type": "object",
+        "description": "One resolved time bucket. Each metric is independently nullable; the bucket is only omitted when all three are null. Shape change: stations, samples and rejected are per metric now, not bucket-level.",
         "properties": {
           "start": { "type": "string", "format": "date-time", "description": "Bucket edge expressed in STATION_TZ" },
-          "stations": { "type": "integer", "description": "Distinct stations with at least one valid reading in the bucket" },
-          "samples": { "type": "integer", "description": "Readings actually aggregated" },
-          "rejected": { "type": "integer", "description": "Readings dropped as implausible in this bucket. samples and rejected both cover only stations with at least one valid reading here" },
-          "temperature": { "$ref": "#/components/schemas/PublicBucketStat" },
-          "humidity": { "$ref": "#/components/schemas/PublicBucketStat" },
-          "pressure": { "$ref": "#/components/schemas/PublicBucketStat" }
+          "temperature": { "nullable": true, "allOf": [{ "$ref": "#/components/schemas/PublicBucketStat" }] },
+          "humidity": { "nullable": true, "allOf": [{ "$ref": "#/components/schemas/PublicBucketStat" }] },
+          "pressure": { "nullable": true, "allOf": [{ "$ref": "#/components/schemas/PublicBucketStat" }] }
         }
       },
       "PublicReadingsResponse": {
@@ -305,7 +306,7 @@
         "security": [],
         "tags": ["public"],
         "summary": "Network-wide current conditions",
-        "description": "Unauthenticated and aggregated across every device with status = active. Each reporting station contributes exactly one value: its newest *plausible* reading inside PUBLIC_LIVE_WINDOW, skipping implausible frames (temperature outside -40..60 C, humidity at or below 0 or above 100 %, pressure outside 800..1100 hPa) and falling back to the station's previous valid reading. mean/min/max are computed across those per-station values. No device id, name, ip, ssid or key appears in the payload. Sends Cache-Control: public, max-age=60 and a weak ETag derived from the newest reading time; repeat the request with If-None-Match to get 304.",
+        "description": "Unauthenticated and aggregated across every device with status = active, judged PER METRIC. For each metric, each station contributes its own newest plausible value for that metric inside PUBLIC_LIVE_WINDOW (temperature -40..60 C, humidity above 0 and at most 100 %, pressure 800..1100 hPa), so the three metrics can come from different stations at different timestamps and a station with a dead barometer still reports temperature and humidity. A metric with no valid live value is an explicit null and its key is always present; stations_reporting counts stations with at least one valid metric and stale is true only when no metric has any live value. No device id, name, ip, ssid or key appears in the payload. Sends Cache-Control: public, max-age=60 and a weak ETag derived from the newest reading time; repeat the request with If-None-Match to get 304.",
         "responses": {
           "200": {
             "description": "Snapshot; stale is true when no station reported inside the live window",
@@ -348,7 +349,7 @@
         "security": [],
         "tags": ["public"],
         "summary": "Bucketed network history",
-        "description": "Unauthenticated and aggregated across every device with status = active. Buckets are cut on the STATION_TZ wall clock: day returns 24 hourly buckets, week 7 local days and month 30 local days. Implausible readings (temperature outside -40..60 C, humidity at or below 0 or above 100 %, pressure outside 800..1100 hPa) are dropped before aggregating: they never touch mean/min/max and are only reported in rejected. A station with no valid reading in a bucket contributes no row there, and a bucket with no valid reading at all is omitted. Per bucket the mean is the mean of the per-station means and min/max are the extremes over the valid raw readings. No device identifiers are returned.",
+        "description": "Unauthenticated and aggregated across every device with status = active. Buckets are cut on the STATION_TZ wall clock: day returns 24 hourly buckets, week 7 local days and month 30 local days. Aggregation is PER METRIC: implausible values are judged independently (temperature -40..60 C, humidity above 0 and at most 100 %, pressure 800..1100 hPa), so they never touch that metric's mean/min/max and are only counted in its rejected. Each metric carries its own stations, samples and rejected (this is a shape change: those counts are no longer bucket-level), and a metric with no valid reading in the bucket is an explicit null. The bucket is omitted only when all three metrics are null. Per bucket and metric the mean is the mean of the per-station means. No device identifiers are returned.",
         "parameters": [
           {
             "name": "range",

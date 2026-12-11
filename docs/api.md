@@ -339,12 +339,14 @@ Rows are created from `pong` frames whose round trip the server can time: the pr
 | Variable | Default | Effect |
 | --- | --- | --- |
 | `STATION_TZ` | `Asia/Dhaka` | Zone that daily/monthly buckets are cut in and that is reported as `timezone` |
-| `PUBLIC_LIVE_WINDOW` | `90m` | How old a station's newest reading may be for `/current` to count it |
+| `PUBLIC_LIVE_WINDOW` | `90m` | How old a station's newest valid value may be for `/current` to count it, judged per metric |
 | `PUBLIC_CACHE_TTL` | `30s` | In-process response cache lifetime |
 
 ### GET /api/v1/public/current
 
-Each reporting station contributes exactly one value — its own newest reading — and the published `mean`/`min`/`max` are computed across those per-station values, not across rows. A station whose newest reading is older than `PUBLIC_LIVE_WINDOW` is dropped; when that removes everybody the response is still `200` but `stale` is `true` and the measurement fields are omitted rather than filled with zeroes.
+Plausibility is judged **per metric**, so each metric can come from a different set of stations at a different timestamp. Temperature, humidity and pressure are summarised independently: for each metric, `mean`/`min`/`max` are computed across the contributing stations' newest valid value *for that metric*, and `stations` says how many stations contributed it. A metric nobody can currently measure is an explicit `null` — the key is always present, so a consumer never has to guess which sensor is missing.
+
+A station whose barometer is dead still contributes temperature and humidity, and a station with no usable metric at all is simply not counted in `network.stations_reporting`. When no metric has any live value the response is still `200` but `stale` is `true` and all three metrics plus `recorded_at` are `null`.
 
 ```bash
 curl -s http://localhost:8000/api/v1/public/current
@@ -362,10 +364,9 @@ curl -s http://localhost:8000/api/v1/public/current
   },
   "current": {
     "recorded_at": "2026-10-10T10:00:00Z",
-    "temperature_c": { "mean": 28.7, "min": 28.1, "max": 29.4 },
-    "relative_humidity_pct": { "mean": 68.4, "min": 66.0, "max": 71.2 },
-    "pressure_hpa": { "mean": 1011.3, "min": 1010.8, "max": 1011.9 },
-    "stations": 2
+    "temperature_c": { "mean": 27.1, "min": 26.8, "max": 27.4, "stations": 2 },
+    "relative_humidity_pct": { "mean": 59.2, "min": 58.0, "max": 60.4, "stations": 2 },
+    "pressure_hpa": { "mean": 1011.3, "min": 1010.8, "max": 1011.9, "stations": 1 }
   },
   "observing_since": "2026-01-04T06:12:00Z",
   "stale": false,
@@ -373,15 +374,20 @@ curl -s http://localhost:8000/api/v1/public/current
 }
 ```
 
+Here one of the two reporting stations has a dead barometer, so `pressure_hpa` carries a single station while temperature and humidity carry two. If no station could measure pressure, that field would be `"pressure_hpa": null`.
+
 | Field | Meaning |
 | --- | --- |
 | `network.stations` | Active device count in the registry |
-| `network.stations_reporting` | Stations that contributed a valid reading (same as `current.stations`) |
-| `current.recorded_at` | Newest reading time used, omitted when stale |
+| `network.stations_reporting` | Stations with at least one valid live metric, so this can be non-zero while a metric is `null` |
+| `current.recorded_at` | Newest timestamp among the readings that actually contributed; `null` when stale |
+| `current.<metric>.stations` | Stations that contributed that metric, so the three can differ |
 | `observing_since` | `min(recorded_at)` over all `weather_readings`, omitted when the table is empty |
-| `stale` | `true` when `stations_reporting == 0` |
+| `stale` | `true` when no metric has any live value |
 
-Only plausible readings count here: a station whose newest frame is a read failure is skipped and its previous valid reading is used instead, and a station with nothing valid inside the live window is not counted as reporting (see [Plausibility filter](#plausibility-filter)).
+A metric's own newest valid value is used: if a station's latest frame is a read failure, its previous valid value for that metric is used and the other metrics are unaffected (see [Plausibility filter](#plausibility-filter)).
+
+This is a shape change from the earlier payload: `current.stations` is gone (each metric carries its own `stations`), the three metric objects are nullable, and `recorded_at` is always present — `null` when stale instead of omitted.
 
 ### GET /api/v1/public/readings
 
@@ -391,7 +397,7 @@ Only plausible readings count here: a station whose newest frame is a read failu
 | `week` (default) | `daily` | last 7 days |
 | `month` | `daily` | last 30 days |
 
-Buckets are cut on the **`STATION_TZ` wall clock** (`date_trunc('day'/'hour', recorded_at AT TIME ZONE STATION_TZ)` converted back to `timestamptz`), so a "day" is a local calendar day and not a UTC day. Bucket `start` values are rendered with the station offset; `from`/`to`/`generated_at` stay in UTC. Buckets with no readings are omitted.
+Buckets are cut on the **`STATION_TZ` wall clock** (`date_trunc('day'/'hour', recorded_at AT TIME ZONE STATION_TZ)` converted back to `timestamptz`), so a "day" is a local calendar day and not a UTC day. Bucket `start` values are rendered with the station offset; `from`/`to`/`generated_at` stay in UTC. A bucket is omitted only when all three metrics are empty.
 
 ```bash
 curl -s 'http://localhost:8000/api/v1/public/readings?range=week'
@@ -408,22 +414,21 @@ curl -s 'http://localhost:8000/api/v1/public/readings?range=week'
   "buckets": [
     {
       "start": "2026-10-04T00:00:00+06:00",
-      "stations": 2,
-      "samples": 47,
-      "rejected": 3,
-      "temperature": { "mean": 27.4, "min": 23.8, "max": 31.0 },
-      "humidity": { "mean": 72.0, "min": 63.0, "max": 84.0 },
-      "pressure": { "mean": 1012.0, "min": 1010.0, "max": 1013.0 }
+      "temperature": { "mean": 24.4, "min": 19.4, "max": 27.1, "stations": 2, "samples": 900, "rejected": 12 },
+      "humidity":    { "mean": 56.2, "min": 44.3, "max": 65.7, "stations": 2, "samples": 903, "rejected": 9 },
+      "pressure":    { "mean": 1013.2, "min": 1011.0, "max": 1015.1, "stations": 1, "samples": 899, "rejected": 40 }
     }
   ]
 }
 ```
 
-**Values are means of station means.** Per bucket, per station, the station's own mean is computed first; the published `mean` is the average of those per-station means, so a station sampling every 20 minutes does not outvote one sampling hourly. Two stations with means 20 and 30 publish 25 regardless of 72 versus 24 samples — a flat average over rows would publish 22.5. `min`/`max` stay the extremes over the bucket's valid raw readings (spatial and temporal spread), `samples` counts the readings that were aggregated, `rejected` the ones dropped as implausible and `stations` the distinct station count. Both counts cover only stations that had at least one valid reading in the bucket — a station whose whole bucket is implausible contributes no row at all, so its readings appear in neither. Numbers are rounded to one decimal.
+**Values are means of station means, per metric.** Per bucket, per station, and per metric, the station's own mean is computed first; the published `mean` is the average of those per-station means, so a station sampling every 20 minutes does not outvote one sampling hourly. Two stations with means 20 and 30 publish 25 regardless of 72 versus 24 samples — a flat average over rows would publish 22.5. `min`/`max` stay the extremes over that metric's valid readings, `samples` counts the readings that were aggregated for it, `rejected` counts the ones dropped for it alone and `stations` counts the stations that contributed it. A metric with nothing valid in the bucket is an explicit `null`; the bucket itself is omitted only when all three metrics are null. Numbers are rounded to one decimal.
+
+This is a shape change from the earlier payload: `stations`, `samples` and `rejected` moved from the bucket into each metric (they are now per metric), and the metrics can be `null`. A consumer that read `bucket.stations` should read `bucket.temperature.stations` (and friends) instead.
 
 ### Plausibility filter
 
-Sensor read failures are stored as ordinary rows, so the public aggregations drop implausible values before averaging. A reading is usable only when all three metrics are inside these bounds:
+Sensor read failures are stored as ordinary rows, so the public aggregations drop implausible values before averaging. Each metric is validated **independently**, against its own bounds:
 
 | Field | Bounds | Why |
 | --- | --- | --- |
@@ -431,8 +436,9 @@ Sensor read failures are stored as ordinary rows, so the public aggregations dro
 | `relative_humidity_pct` | `0 < v <= 100` | The same failure stores `0`; a true 0 % is not meaningful on this hardware, so the bound is exclusive at 0 |
 | `pressure_hpa` | `800 <= v <= 1100` | A failing BMP280 reports ~`620` |
 
-- Filtered readings are dropped from **every** public aggregate: `/current` never headlines one (a station falls back to its previous valid reading), and in `/readings` they are excluded from `mean`, `min` and `max` and reported only through `rejected`.
-- A bucket in which a station has no valid reading keeps no row for that station, so it does not inflate `stations` and never emits null statistics. A bucket with no valid reading at all is omitted entirely (`buckets` may be shorter than the window).
+- One bad metric never invalidates the other two. A station whose barometer reports `619.8` on every frame still contributes temperature and humidity, `stations_reporting` still counts it, and `pressure_hpa` is simply `null` (or comes from the stations that can measure it).
+- A filtered value is dropped from **every** public aggregate for that metric: `/current` uses the station's previous valid value for that metric, and in `/readings` the value is excluded from that metric's `mean`/`min`/`max` and counted only in its `rejected`.
+- A station with no valid value for a metric contributes nothing to it — that metric's `stations` does not count it and its readings land in that metric's `rejected`. A bucket where all three metrics are empty is omitted entirely (`buckets` may be shorter than the window).
 - The admin endpoints are untouched: `/api/v1/admin/devices/:id/weather/live` and `/weather/history` still return the raw stored rows, sentinels included, because diagnosing a failing sensor needs them.
 
 ### Caching and conditional requests

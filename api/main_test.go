@@ -37,24 +37,49 @@ func routeTestConfig() *config.Config {
 }
 
 // routeTestDB answers the statements the public handlers issue. Device
-// identifiers only ever appear in the input rows, never in the payloads.
+// identifiers only ever appear in the input rows, never in the payloads, and each
+// metric carries its own timestamp so per-metric failures are representable.
 func routeTestDB() *testdb.DB {
 	stamp := func(at time.Time) pgtype.Timestamptz {
 		return pgtype.Timestamptz{Time: at, Valid: true}
 	}
 	day := time.Date(2026, 10, 9, 18, 0, 0, 0, time.UTC) // 2026-10-10T00:00+06:00
+	// Latest-per-device rows: device, temp, temp_at, humidity, humidity_at,
+	// pressure, pressure_at. Station B's barometer is dead, so its pressure slot
+	// is NULL while its temperature and humidity are fine.
+	latest := func(deviceID string, tempAt time.Time, temp float64, humidityAt time.Time, humidity float64, pressureAt any, pressure float64) []any {
+		return []any{deviceID, temp, stamp(tempAt), humidity, stamp(humidityAt), pressure, pressureAt}
+	}
+	// A dead barometer: the lateral finds nothing, so both slots are NULL/0.
+	var noTimestamp any
+	var noValue float64
+
+	summary := func(start time.Time, deviceID string,
+		tMean, tMin, tMax float64, tSamples int64,
+		hMean, hMin, hMax float64, hSamples int64,
+		pMean, pMin, pMax float64, pSamples int64) []any {
+		return []any{
+			stamp(start), deviceID,
+			tMean, tMin, tMax, tSamples, int64(0),
+			hMean, hMin, hMax, hSamples, int64(0),
+			pMean, pMin, pMax, pSamples, int64(0),
+		}
+	}
+
 	return testdb.New(
 		testdb.Handler{Match: "count(*)::bigint FROM devices", Row: []any{int64(2)}},
 		testdb.Handler{Match: "min(recorded_at)", Row: []any{stamp(routeTestNow.AddDate(0, 0, -30))}},
-		testdb.Handler{Match: "DISTINCT ON", Rows: [][]any{
-			{"01A", stamp(routeTestNow.Add(-5 * time.Minute)), 28.2, 66.0, 1010.8},
-			{"01B", stamp(routeTestNow.Add(-8 * time.Minute)), 29.0, 71.2, 1012.0},
+		testdb.Handler{Match: "LEFT JOIN LATERAL", Rows: [][]any{
+			latest("01A", routeTestNow.Add(-5*time.Minute), 28.2, routeTestNow.Add(-5*time.Minute), 66.0,
+				stamp(routeTestNow.Add(-5*time.Minute)), 1010.8),
+			latest("01B", routeTestNow.Add(-8*time.Minute), 29.0, routeTestNow.Add(-8*time.Minute), 71.2,
+				noTimestamp, noValue),
 		}},
 		testdb.Handler{Match: "date_trunc('day'", Rows: [][]any{
-			{stamp(day.AddDate(0, 0, -1)), "01A", 20.0, 18.0, 22.0, 60.0, 55.0, 65.0, 1010.0, 1009.0, 1011.0, int64(72), int64(2)},
-			{stamp(day.AddDate(0, 0, -1)), "01B", 30.0, 26.0, 34.0, 80.0, 70.0, 90.0, 1012.0, 1011.0, 1013.0, int64(24), int64(0)},
-			{stamp(day), "01A", 21.0, 19.0, 23.0, 61.0, 56.0, 66.0, 1011.0, 1010.0, 1012.0, int64(70), int64(0)},
-			{stamp(day), "01B", 31.0, 27.0, 35.0, 81.0, 71.0, 91.0, 1013.0, 1012.0, 1014.0, int64(23), int64(1)},
+			summary(day.AddDate(0, 0, -1), "01A", 20, 18, 22, 72, 60, 55, 65, 72, 1010, 1009, 1011, 72),
+			summary(day.AddDate(0, 0, -1), "01B", 30, 26, 34, 24, 80, 70, 90, 24, 0, 0, 0, 0),
+			summary(day, "01A", 21, 19, 23, 70, 61, 56, 66, 70, 1011, 1010, 1012, 70),
+			summary(day, "01B", 31, 27, 35, 23, 81, 71, 91, 23, 0, 0, 0, 0),
 		}},
 		testdb.Handler{Match: "max(r.recorded_at)", Row: []any{stamp(routeTestNow.Add(-5 * time.Minute))}},
 	)

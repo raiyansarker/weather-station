@@ -14,10 +14,12 @@ import (
 // STATION_TZ wall clock: ?range=day gives 24 hourly buckets, week 7 local days,
 // month 30 local days (week is the default).
 //
-// Per bucket the mean is the mean of the per-station means (a station counts
-// once however often it samples), min/max are the extremes over the bucket's raw
-// readings, samples is the raw reading count and stations the distinct count.
-// Empty buckets are omitted.
+// Aggregation is per metric. For each metric in a bucket the mean is the mean of
+// the per-station means (a station counts once however often it samples), min/max
+// are the extremes over that metric's valid readings, samples counts those
+// readings, rejected counts the ones dropped for that metric alone, and stations
+// counts the stations that contributed it. A metric with no valid reading is an
+// explicit null; the bucket is omitted only when all three are null.
 //
 //	200 buckets
 //	304 If-None-Match matched
