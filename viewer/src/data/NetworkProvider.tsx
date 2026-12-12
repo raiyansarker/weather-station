@@ -1,119 +1,100 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useMemo, type ReactNode } from 'react'
+import { useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
 
 import { ApiError, getRange, getSnapshot, type RangeData, type RangeKey, type Snapshot } from './api'
 import { NetworkContext, type NetworkValue, type Status } from './network'
 
 /**
- * The network feed.
+ * The network feed, on TanStack Query.
  *
  * Everything the UI shows comes from two public endpoints: `/current` for the
- * live snapshot and one `/readings` call per range. The three range payloads are
- * a few KB each, so they are fetched together at start-up: switching 24 h / 7 d /
- * 30 d then costs nothing and never flashes a spinner. `/current` is polled, and
- * the series are refetched when a newer reading moves the buckets.
+ * live snapshot and one `/readings` call per range. Query owns the timers,
+ * the retries and the cancellation; this file only maps query state onto the
+ * `NetworkValue` the screens already read.
+ *
+ * Two intervals, on purpose:
+ *
+ * - `/current` every POLL_MS (10 s), because a station posts every few seconds
+ *   and the live reading on screen should follow it;
+ * - the series every SERIES_MS (60 s), because hourly and daily buckets cannot
+ *   move faster than that. Polling three ranges on the fast clock would be five
+ *   calls a minute where one is enough, and the public endpoints no longer cache,
+ *   so that would be paid in database queries.
+ *
+ * The query client is configured in `main.tsx` with `retry: false`: the next
+ * poll is the retry.
  */
 
 const RANGE_KEYS: RangeKey[] = ['day', 'week', 'month']
 
+const POLL_MS = 10_000
+const SERIES_MS = 60_000
+
+/** Query keys. One prefix for the whole feed, so a refresh invalidates it all. */
+const feedKey = ['public'] as const
+const snapshotKey = [...feedKey, 'current'] as const
+const rangeKey = (range: RangeKey) => [...feedKey, 'readings', range] as const
+
+function failureMessage(cause: unknown): string {
+  return cause instanceof ApiError ? cause.message : 'The network could not be reached.'
+}
+
 export function NetworkProvider({ children }: { children: ReactNode }) {
-  const [snapshot, setSnapshot] = useState<Snapshot | null>(null)
-  const [ranges, setRanges] = useState<Partial<Record<RangeKey, RangeData>>>({})
-  const [status, setStatus] = useState<Status>('loading')
-  const [error, setError] = useState<string | null>(null)
-  const [stalled, setStalled] = useState(false)
-  const [loading, setLoading] = useState(true)
+  const queryClient = useQueryClient()
 
-  // Newest reading each range payload was built from, so a fresh reading can
-  // invalidate the series without refetching them on every poll.
-  const builtAt = useRef<Partial<Record<RangeKey, number>>>({})
-  const inFlight = useRef<AbortController | null>(null)
+  const snapshotQuery = useQuery({
+    queryKey: snapshotKey,
+    queryFn: ({ signal }) => getSnapshot(signal),
+    refetchInterval: POLL_MS,
+    // A phone that comes back to the tab should show current conditions rather
+    // than wait for the next tick.
+    refetchIntervalInBackground: true,
+  })
 
-  const load = useCallback(async (options: { silent?: boolean; initial?: boolean } = {}) => {
-    inFlight.current?.abort()
-    const controller = new AbortController()
-    inFlight.current = controller
-    // The first read is already covered by the initial `loading` state, so it
-    // does not need to set it synchronously from inside the effect.
-    if (!options.silent && !options.initial) setLoading(true)
+  // Each range is its own query, so a slow or failing one cannot hold the
+  // others (or the live reading) back.
+  const rangeQueries = useQueries({
+    queries: RANGE_KEYS.map((range) => ({
+      queryKey: rangeKey(range),
+      queryFn: ({ signal }: { signal: AbortSignal }) => getRange(range, signal),
+      refetchInterval: SERIES_MS,
+      refetchIntervalInBackground: true,
+    })),
+  })
 
-    try {
-      const [nextSnapshot, ...series] = await Promise.all([
-        getSnapshot(controller.signal),
-        ...RANGE_KEYS.map((key) => getRange(key, controller.signal)),
-      ])
+  const [dayData, weekData, monthData] = rangeQueries.map((query) => query.data)
 
-      const nextRanges: Partial<Record<RangeKey, RangeData>> = {}
-      RANGE_KEYS.forEach((key, index) => {
-        nextRanges[key] = series[index]
-        builtAt.current[key] = nextSnapshot.recordedAt ?? 0
-      })
+  const ranges = useMemo<Partial<Record<RangeKey, RangeData>>>(() => {
+    const next: Partial<Record<RangeKey, RangeData>> = {}
+    if (dayData) next.day = dayData
+    if (weekData) next.week = weekData
+    if (monthData) next.month = monthData
+    return next
+  }, [dayData, weekData, monthData])
 
-      setSnapshot(nextSnapshot)
-      setRanges(nextRanges)
-      setStatus('ready')
-      setError(null)
-      setStalled(false)
-    } catch (cause) {
-      if (cause instanceof DOMException && cause.name === 'AbortError') return
-      const message =
-        cause instanceof ApiError ? cause.message : 'The network could not be reached.'
-      setStatus((current) => (current === 'ready' ? 'ready' : 'error'))
-      setError(message)
-      setStalled(true)
-    } finally {
-      if (!controller.signal.aborted) setLoading(false)
-    }
-  }, [])
+  const snapshot: Snapshot | null = snapshotQuery.data ?? null
+  const failed = snapshotQuery.isError
 
-  useEffect(() => {
-    // Fetching an external system on mount is the one legitimately synchronous
-    // call here: the first paint is already covered by the initial state.
-    // oxlint-disable-next-line react-hooks/set-state-in-effect
-    void load({ initial: true })
-    const timer = setInterval(() => void load({ silent: true }), 60_000)
-    return () => {
-      clearInterval(timer)
-      inFlight.current?.abort()
-    }
-  }, [load])
-
-  // A reading newer than the series that is on screen means the buckets moved.
-  useEffect(() => {
-    if (!snapshot) return
-    const stale = RANGE_KEYS.some((key) => builtAt.current[key] !== (snapshot.recordedAt ?? 0))
-    if (!stale) return
-    let cancelled = false
-    Promise.all(RANGE_KEYS.map((key) => getRange(key)))
-      .then((series) => {
-        if (cancelled) return
-        const next: Partial<Record<RangeKey, RangeData>> = {}
-        RANGE_KEYS.forEach((key, index) => {
-          next[key] = series[index]
-          builtAt.current[key] = snapshot.recordedAt ?? 0
-        })
-        setRanges(next)
-      })
-      .catch(() => {
-        /* keep the series already on screen */
-      })
-    return () => {
-      cancelled = true
-    }
-  }, [snapshot])
+  // 'ready' wins over a failed poll: data on screen is still the last reading the
+  // station sent, and the screens show that as `stalled` rather than offline.
+  const status: Status = snapshot ? 'ready' : failed ? 'error' : 'loading'
 
   const value = useMemo<NetworkValue>(
     () => ({
       status,
       snapshot,
       ranges,
-      error,
-      stalled,
-      refresh: () => void load(),
-      loading,
+      error: failed ? failureMessage(snapshotQuery.error) : null,
+      stalled: failed && snapshot !== null,
+      // The first payload has not arrived yet; a background poll never blanks
+      // the screen.
+      loading: snapshotQuery.isFetching && snapshot === null,
+      refresh: () => {
+        void queryClient.invalidateQueries({ queryKey: feedKey })
+      },
     }),
-    [status, snapshot, ranges, error, stalled, loading, load],
+    [status, snapshot, ranges, failed, snapshotQuery.error, snapshotQuery.isFetching, queryClient],
   )
 
   return <NetworkContext.Provider value={value}>{children}</NetworkContext.Provider>
 }
-

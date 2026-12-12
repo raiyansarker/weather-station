@@ -53,9 +53,12 @@ Every number comes from the public, unauthenticated API
 across the whole station network. The client lives in `src/data/api.ts` and the feed
 in `src/data/NetworkProvider.tsx`:
 
-- All three range payloads are a few KB, so they are fetched once at start-up and
-  switching 24 h / 7 d / 30 d is instant. `/current` is polled every 60 s, and the
-  series are refetched only when a newer reading moves the buckets.
+- TanStack Query owns the timers. `/current` is polled every 10 s so the live
+  reading follows the station; each range is polled every 60 s, since hourly and
+  daily buckets cannot move faster. The three range payloads are a few KB, so
+  switching 24 h / 7 d / 30 d never refetches or flashes a spinner.
+- Queries use `retry: false`: the next tick is the retry, and a failed poll keeps
+  the last reading on screen (`stalled`) instead of blanking it.
 - Base URL: `VITE_PUBLIC_API_BASE` at build time, defaulting to
   `https://api.weather.raiyansarker.com`. The API sends `Access-Control-Allow-Origin: *`,
   so a static host needs no proxy.

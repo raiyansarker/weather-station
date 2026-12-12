@@ -8,9 +8,11 @@ import type { RangeData, RangeKey, Snapshot } from './api'
  * Everything the UI shows comes from two public endpoints: `/current` for the
  * live snapshot and one `/readings` call per range. The three range payloads are
  * a few KB each, so they are fetched together at start-up: switching 24 h / 7 d /
- * 30 d then costs nothing and never flashes a spinner. `/current` is polled, and
- * a range is refetched when the snapshot's newest reading is newer than the one
- * that range was built from.
+ * 30 d then costs nothing and never flashes a spinner.
+ *
+ * TanStack Query polls them on separate clocks: `/current` every 10 s for the
+ * live reading, the series every 60 s, since hourly and daily buckets do not
+ * move faster than that.
  */
 
 export type Status = 'loading' | 'ready' | 'error'
