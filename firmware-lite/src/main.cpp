@@ -19,6 +19,8 @@
 //          a device_id only (the API's ingest is unauthenticated: no key, no
 //          signature), then pushes a telemetry frame every TELEMETRY_MS.
 //          No status indicator anywhere: the socket either pushes or it does not.
+//          Answers the server's ping probes, and the admin panel's ping and
+//          reboot commands.
 //
 // Layout is computed from the real font metrics, so nothing overlaps or runs off the 128x64 screen.
 
@@ -165,6 +167,66 @@ void connectWifi() {
   }
 }
 
+// The server's frames are a fixed shape, so a pair of lookups is enough; a JSON
+// library would cost more flash than parsing a ping.
+bool jsonString(const char *json, const char *key, char *out, size_t cap) {
+  char pattern[24];
+  snprintf(pattern, sizeof(pattern), "\"%s\":\"", key);
+  const char *p = strstr(json, pattern);
+  if (!p) return false;
+  p += strlen(pattern);
+  size_t i = 0;
+  while (*p && *p != '"' && i + 1 < cap) out[i++] = *p++;
+  if (*p != '"') return false;
+  out[i] = '\0';
+  return true;
+}
+
+void sendCommandResult(const char *id, bool ok, const char *error) {
+  char frame[192];
+  if (ok) {
+    snprintf(frame, sizeof(frame), "{\"type\":\"command_result\",\"id\":\"%s\",\"ok\":true}", id);
+  } else {
+    snprintf(frame, sizeof(frame),
+             "{\"type\":\"command_result\",\"id\":\"%s\",\"ok\":false,\"error\":\"%s\"}", id, error);
+  }
+  ws.sendTXT(frame);
+  Serial.printf("WS >> %s\n", frame);
+}
+
+// ping  -> pong, so the server can time the round trip itself (it matches the id
+//          against the probe it recorded) and the panel gets a latency figure.
+// command -> acked, and reboot actually restarts. Anything else is refused, so
+//          the panel is not left waiting for an answer that never comes.
+void handleFrame(const char *msg) {
+  char id[40];
+
+  if (strstr(msg, "\"type\":\"ping\"")) {
+    if (!jsonString(msg, "id", id, sizeof(id))) return;
+    const char *t = strstr(msg, "\"ts\":");
+    unsigned long ts = t ? strtoul(t + 5, nullptr, 10) : millis();   // echo it back unchanged
+    char frame[96];
+    snprintf(frame, sizeof(frame), "{\"type\":\"pong\",\"id\":\"%s\",\"ts\":%lu}", id, ts);
+    ws.sendTXT(frame);
+    return;
+  }
+
+  if (!strstr(msg, "\"type\":\"command\"")) return;
+  char name[24];
+  if (!jsonString(msg, "id", id, sizeof(id)) || !jsonString(msg, "name", name, sizeof(name))) return;
+
+  if (strcmp(name, "ping") == 0) {
+    sendCommandResult(id, true, "");
+  } else if (strcmp(name, "reboot") == 0) {
+    Serial.println("WS: reboot command, restarting");
+    sendCommandResult(id, true, "");
+    delay(200);                        // let the ack leave the socket before the radio drops
+    ESP.restart();
+  } else {
+    sendCommandResult(id, false, "unknown command");   // set_telemetry_interval is not implemented here
+  }
+}
+
 void onWsEvent(WStype_t type, uint8_t *payload, size_t len) {
   switch (type) {
     case WStype_CONNECTED: {
@@ -178,9 +240,13 @@ void onWsEvent(WStype_t type, uint8_t *payload, size_t len) {
     case WStype_DISCONNECTED:
       Serial.println("WS: disconnected, retrying");
       break;
-    case WStype_TEXT:
-      Serial.printf("WS << %.*s\n", (int)len, (const char *)payload);
+    case WStype_TEXT: {
+      char msg[256];                   // the library does not promise a terminator
+      snprintf(msg, sizeof(msg), "%.*s", (int)len, (const char *)payload);
+      Serial.printf("WS << %s\n", msg);
+      handleFrame(msg);
       break;
+    }
     default:
       break;
   }
