@@ -4,7 +4,8 @@ Device-facing protocol served at `GET /ws/devices` on the API port. Sources: `ap
 
 - Transport: WebSocket, text frames, one JSON object per frame.
 - Non-upgrade HTTP requests to `/ws/devices` receive `426 Upgrade Required`.
-- The server sends a challenge immediately on connect; the device must authenticate before sending data frames.
+- The server sends a challenge immediately on connect; the device must then identify itself with an `auth` frame before sending data frames. The server sends the challenge either way, so firmware that still signs is unaffected.
+- **Ingest authentication is off by default** (`INGEST_REQUIRE_AUTH` unset or `false`): the `auth` frame only names the device and its `signature` is ignored, as are the nonce and its expiry. Any peer that knows an active `device_id` can therefore post readings as that device. Set `INGEST_REQUIRE_AUTH=true` to go back to verifying the signature (see [Ingest authentication](#ingest-authentication)).
 - All frame types are the `type` field of a flat JSON object.
 
 ## Handshake
@@ -17,10 +18,10 @@ sequenceDiagram
     D->>S: GET /ws/devices, Upgrade websocket
     S->>D: challenge nonce, expires_at
     Note over D: sign the canonical auth message with Ed25519
-    D->>S: auth device_id, signature
+    D->>S: auth device_id (and signature when required)
     S->>DB: SELECT * FROM devices WHERE device_id = $1
     DB->>S: row
-    S->>S: require status active and verify signature
+    S->>S: require status active; verify signature only if INGEST_REQUIRE_AUTH
     S->>S: hub.Register, closing any previous session
     S->>DB: UPDATE last_seen_at, INSERT info alert
     Note over D,S: connection is authenticated, data frames accepted
@@ -38,6 +39,17 @@ Server to device, sent as the first frame. `nonce` is 32 random bytes from `cryp
 }
 ```
 
+### Ingest authentication
+
+`INGEST_REQUIRE_AUTH` (env, default `false`) decides what the `auth` frame has to prove:
+
+| `INGEST_REQUIRE_AUTH` | `auth` frame | What is checked |
+| --- | --- | --- |
+| `false` (default) | `{"type":"auth","device_id":"hall-1"}` | that `device_id` exists and `status = 'active'`. The signature, the nonce and `expires_at` are ignored |
+| `true` | `{"type":"auth","device_id":"hall-1","signature":"..."}` | the same, plus an Ed25519 signature over `v1|<device_id>|<nonce>` from `devices.public_key_spki`, inside the challenge's 60 s window |
+
+With the switch off there is no shared secret, no key and no signature on the ingest path: identification is a plain claim, so treat it as trusted only for a network you control. Anything that can reach `/ws/devices` can write readings, beacons, Wi-Fi samples and log lines under any active `device_id`, and will close that device's live session when it connects (one session per device).
+
 ### Auth
 
 ```json
@@ -50,8 +62,8 @@ Server to device, sent as the first frame. `nonce` is 32 random bytes from `cryp
 
 | Field | Meaning |
 | --- | --- |
-| `device_id` | `devices.device_id` (the registered string identity, max 50 chars), not the ULID primary key |
-| `signature` | Base64 (standard alphabet, with padding) of the raw 64-byte Ed25519 signature |
+| `device_id` | `devices.device_id` (the registered string identity, max 50 chars), not the ULID primary key. Required |
+| `signature` | Base64 (standard alphabet, with padding) of the raw 64-byte Ed25519 signature. Required only when `INGEST_REQUIRE_AUTH=true` |
 
 Canonical signed bytes, from `ws.CanonicalAuthMessage`:
 
@@ -68,16 +80,16 @@ Auth outcomes:
 | Device found, `status = 'active'`, signature valid | none; registration proceeds | stays open, authenticated |
 | `device_id` unknown | `{"type":"error","message":"unknown device"}` | closed |
 | `status != 'active'` | `{"type":"error","message":"device not active"}` | closed |
-| Signature invalid | `{"type":"error","message":"auth failed"}` plus a fleet log entry (`level=error`, `source=auth`) | closed |
-| Challenge past `expires_at` | `{"type":"error","message":"challenge expired"}` | closed |
-| Empty `device_id` or `signature` | `{"type":"error","message":"invalid auth frame"}` | stays open |
+| Signature invalid (`INGEST_REQUIRE_AUTH=true`) | `{"type":"error","message":"auth failed"}` plus a fleet log entry (`level=error`, `source=auth`) | closed |
+| Challenge past `expires_at` (`INGEST_REQUIRE_AUTH=true`) | `{"type":"error","message":"challenge expired"}` | closed |
+| Empty `device_id`, or no `signature` while `INGEST_REQUIRE_AUTH=true` | `{"type":"error","message":"invalid auth frame"}` | stays open |
 | Second auth frame | `{"type":"error","message":"already authenticated"}` | stays open |
 
 On success the server also:
 
 1. Registers the connection in the hub. A new connection for the same device closes the previous one.
 2. Sets `devices.last_seen_at = NOW()`.
-3. Inserts a `fleet_alerts` row: `severity=info`, `title=Device back online`, `detail=<device name> reconnected and authenticated.`
+3. Inserts a `fleet_alerts` row: `severity=info`, `title=Device back online`, `detail=<device name> reconnected and authenticated.` — or `... reconnected with ingest authentication disabled.` when `INGEST_REQUIRE_AUTH` is off, so the join says which policy applied.
 
 ## Frame types
 

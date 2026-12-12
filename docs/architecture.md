@@ -32,9 +32,9 @@ sequenceDiagram
     participant P as Postgres
     D->>A: GET /ws/devices upgrade
     A->>D: challenge with nonce and expires_at
-    D->>A: auth with device_id and Ed25519 signature
+    D->>A: auth with device_id (and Ed25519 signature when required)
     A->>P: SELECT device by device_id
-    A->>A: verify Ed25519 signature on canonical auth message
+    A->>A: verify Ed25519 signature only if INGEST_REQUIRE_AUTH
     A->>A: hub.Register
     A->>P: UPDATE last_seen_at, INSERT fleet_alerts info
     D->>A: telemetry, status, log frames
@@ -63,8 +63,9 @@ The firmware derives host, port, path and TLS flag from `api.websocket_url` at b
 ## Identity and trust boundaries
 
 - A device is registered by the admin panel with a stable string `device_id` (max 50 chars) and a base64 SPKI Ed25519 public key. The API assigns a ULID primary key (`devices.id`) that all stored rows reference.
-- WebSocket auth signs the exact string `v1|<device_id>|<nonce>`. The nonce is 32 random bytes, base64url without padding, valid for 60 seconds.
-- Only devices with `devices.status = 'active'` may authenticate.
+- **Ingest authentication is relaxed by default** (`INGEST_REQUIRE_AUTH=false`): the WebSocket `auth` frame only names the device, so any peer that can reach `/ws/devices` may ingest as any active `device_id`. Set `INGEST_REQUIRE_AUTH=true` to require a signature again.
+- When it is required, WebSocket auth signs the exact string `v1|<device_id>|<nonce>`. The nonce is 32 random bytes, base64url without padding, valid for 60 seconds.
+- Only devices with `devices.status = 'active'` may authenticate, signed or not.
 - Admin REST requests carry `ADMIN_MASTER_PASSWORD` either as `X-Api-Key` or as `Authorization: Bearer`. The comparison is constant time.
 - `/health`, `/swagger.json` and `/docs` are unauthenticated.
 - One live session per device: registering a new connection closes the previous one (`api/hub/hub.go`).

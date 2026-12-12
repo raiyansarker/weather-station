@@ -3,6 +3,7 @@ package config
 import (
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -21,6 +22,7 @@ type Config struct {
 	Server   ServerConfig
 	Database DatabaseConfig
 	Public   PublicConfig
+	Ingest   IngestConfig
 }
 
 type AdminConfig struct {
@@ -38,6 +40,15 @@ type CORSConfig struct {
 
 type DatabaseConfig struct {
 	URL string
+}
+
+// IngestConfig gates the device WebSocket (/ws/devices). With RequireAuth off —
+// the default — a device only names itself in its `auth` frame and the Ed25519
+// signature is neither requested nor checked, so any peer that knows a device ID
+// can post readings as that device. Set INGEST_REQUIRE_AUTH=true to verify the
+// signature against the device's stored SPKI key again.
+type IngestConfig struct {
+	RequireAuth bool
 }
 
 // PublicConfig tunes the unauthenticated /api/v1/public routes. StationTZ is
@@ -67,6 +78,10 @@ func Load() (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
+	requireIngestAuth, err := boolEnv("INGEST_REQUIRE_AUTH", false)
+	if err != nil {
+		return nil, err
+	}
 
 	cfg := &Config{
 		Admin: AdminConfig{
@@ -88,6 +103,9 @@ func Load() (*Config, error) {
 			StationTZ:  firstNonEmpty(os.Getenv("STATION_TZ"), DefaultStationTZ),
 			LiveWindow: liveWindow,
 			CacheTTL:   cacheTTL,
+		},
+		Ingest: IngestConfig{
+			RequireAuth: requireIngestAuth,
 		},
 	}
 
@@ -120,6 +138,21 @@ func durationEnv(name string, def time.Duration) (time.Duration, error) {
 		return 0, fmt.Errorf("%s must be positive, got %q", name, raw)
 	}
 	return d, nil
+}
+
+// boolEnv parses a boolean environment variable and falls back to def when unset.
+// Anything strconv.ParseBool does not accept is an error rather than a silent
+// default, so a typo cannot quietly switch ingest auth back on or off.
+func boolEnv(name string, def bool) (bool, error) {
+	raw := os.Getenv(name)
+	if raw == "" {
+		return def, nil
+	}
+	v, err := strconv.ParseBool(raw)
+	if err != nil {
+		return false, fmt.Errorf("%s %q is not a boolean: %w", name, raw, err)
+	}
+	return v, nil
 }
 
 func firstNonEmpty(values ...string) string {

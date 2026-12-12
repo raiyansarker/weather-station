@@ -3,6 +3,7 @@
 Served by the Fiber app in `api/main.go`. Handlers live in `api/handlers/admin/`, response models in `api/models/models.go`.
 
 - Base path: `/api/v1/admin`, except `/health`, `/docs`, `/swagger.json` and the unauthenticated, aggregated `/api/v1/public` routes described under [Public API](#public-api).
+- Device ingest is the WebSocket at `/ws/devices`, not REST: it authenticates by device identity only, with the Ed25519 signature checked solely when `INGEST_REQUIRE_AUTH=true`. See [websocket-protocol.md](websocket-protocol.md#ingest-authentication).
 - Content type: `application/json` for request and response bodies.
 - Timestamps: RFC3339 on input, RFC3339 with sub-second precision on output.
 - `:id` path parameters are the **ULID primary key** (`devices.id`), not the string `device_id`.

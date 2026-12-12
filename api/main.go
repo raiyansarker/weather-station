@@ -105,7 +105,9 @@ func main() {
 // test can assert the public/admin auth boundary without a database. The admin
 // handler is returned because main drives its offline-alert sweep.
 func buildApp(cfg *config.Config, queries *database.Queries, deviceHub *hub.Hub) (*fiber.App, *admin.Handler) {
-	wsHandler := &ws.Handler{Queries: queries, Hub: deviceHub}
+	// Ingest auth is off unless INGEST_REQUIRE_AUTH says otherwise: a device
+	// then only names itself and no Ed25519 signature is checked.
+	wsHandler := &ws.Handler{Queries: queries, Hub: deviceHub, RequireAuth: cfg.Ingest.RequireAuth}
 	adminHandler := &admin.Handler{Queries: queries, Hub: deviceHub}
 	publicHandler := public.NewHandler(queries, cfg.Public)
 

@@ -23,6 +23,7 @@ Read by `api/config/config.go` from the process environment, after loading `ENV_
 | `STATION_TZ` | no | `Asia/Dhaka` | IANA zone for the public API's daily/monthly buckets; an unresolvable value stops startup |
 | `PUBLIC_LIVE_WINDOW` | no | `90m` | Go duration; how old a station's newest reading may be to count in `/api/v1/public/current` |
 | `PUBLIC_CACHE_TTL` | no | `30s` | Go duration; in-process cache lifetime for public responses |
+| `INGEST_REQUIRE_AUTH` | no | `false` | Verify the Ed25519 signature on the device WebSocket's `auth` frame. Off means any peer that knows an active `device_id` can ingest as that device. A value that is not a boolean stops startup |
 
 ```bash
 # api/.env
@@ -33,6 +34,7 @@ DATABASE_URL=postgres://postgres:postgres@localhost:5432/weather_station?sslmode
 STATION_TZ=Asia/Dhaka
 PUBLIC_LIVE_WINDOW=90m
 PUBLIC_CACHE_TTL=30s
+INGEST_REQUIRE_AUTH=false
 ```
 
 CORS allows methods `GET,POST,PUT,PATCH,DELETE,OPTIONS` and headers `Origin,Content-Type,Accept,Authorization,X-Api-Key`.

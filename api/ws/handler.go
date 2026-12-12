@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"time"
@@ -24,6 +25,10 @@ const weakRssiThresholdDbm = -75
 type Handler struct {
 	Queries *database.Queries
 	Hub     *hub.Hub
+	// RequireAuth verifies the Ed25519 signature on the `auth` frame. When it
+	// is false (the default, INGEST_REQUIRE_AUTH unset) the frame only names the
+	// device: ingest is open to anyone who knows an active device ID.
+	RequireAuth bool
 }
 
 // Upgrade middleware locals marker is set in main before websocket.New.
@@ -79,12 +84,8 @@ func (h *Handler) Handle(c *websocket.Conn) {
 				_ = conn.WriteJSON(ErrorFrame{Type: TypeError, Message: "already authenticated"})
 				continue
 			}
-			if time.Now().After(expires) {
-				_ = conn.WriteJSON(ErrorFrame{Type: TypeError, Message: "challenge expired"})
-				return
-			}
 			var frame AuthFrame
-			if err := json.Unmarshal(raw, &frame); err != nil || frame.DeviceID == "" || frame.Signature == "" {
+			if err := json.Unmarshal(raw, &frame); err != nil || frame.DeviceID == "" {
 				_ = conn.WriteJSON(ErrorFrame{Type: TypeError, Message: "invalid auth frame"})
 				continue
 			}
@@ -97,7 +98,16 @@ func (h *Handler) Handle(c *websocket.Conn) {
 				_ = conn.WriteJSON(ErrorFrame{Type: TypeError, Message: "device not active"})
 				return
 			}
-			if err := VerifyAuthSignature(device.PublicKeySpki, frame.DeviceID, nonce, frame.Signature); err != nil {
+			if err := verifyIngestAuth(h.RequireAuth, device.PublicKeySpki, frame.DeviceID, nonce,
+				frame.Signature, expires, time.Now()); err != nil {
+				if errors.Is(err, errAuthExpired) {
+					_ = conn.WriteJSON(ErrorFrame{Type: TypeError, Message: "challenge expired"})
+					return
+				}
+				if errors.Is(err, errAuthMissingSignature) {
+					_ = conn.WriteJSON(ErrorFrame{Type: TypeError, Message: "invalid auth frame"})
+					continue
+				}
 				fleetlog.Entry(context.Background(), h.Queries, "error", "auth",
 					"WS auth signature verification failed", &device.ID, nil)
 				_ = conn.WriteJSON(ErrorFrame{Type: TypeError, Message: "auth failed"})
@@ -120,7 +130,7 @@ func (h *Handler) Handle(c *websocket.Conn) {
 				DeviceID: pgtype.Text{String: deviceID, Valid: true},
 				Severity: "info",
 				Title:    "Device back online",
-				Detail:   fmt.Sprintf("%s reconnected and authenticated.", device.Name),
+				Detail:   fmt.Sprintf("%s reconnected %s.", device.Name, h.authDetail()),
 			}); err != nil {
 				log.Printf("ws: insert online alert %s: %v", deviceID, err)
 			}
@@ -354,6 +364,38 @@ func clampRTT(rtt int64) int64 {
 		return maxInt32
 	}
 	return rtt
+}
+
+// Errors verifyIngestAuth returns. They are distinguished by the handler so a
+// missing signature costs a retry rather than a dropped connection.
+var (
+	errAuthExpired          = errors.New("challenge expired")
+	errAuthMissingSignature = errors.New("signature missing")
+)
+
+// verifyIngestAuth applies the configured ingest policy. With requireAuth off
+// the frame merely names the device: there is nothing to replay and nothing to
+// check, so the nonce and its expiry are ignored along with the signature.
+func verifyIngestAuth(requireAuth bool, publicKeySpki, deviceID, nonce, signature string, expires, now time.Time) error {
+	if !requireAuth {
+		return nil
+	}
+	if now.After(expires) {
+		return errAuthExpired
+	}
+	if signature == "" {
+		return errAuthMissingSignature
+	}
+	return VerifyAuthSignature(publicKeySpki, deviceID, nonce, signature)
+}
+
+// authDetail finishes "reconnected ..." in the online alert, so the log says
+// which ingest policy the session came in under.
+func (h *Handler) authDetail() string {
+	if h.RequireAuth {
+		return "and authenticated"
+	}
+	return "with ingest authentication disabled"
 }
 
 func randomNonce() (string, error) {
