@@ -55,7 +55,6 @@ func newTestHandler(db *testdb.DB, now time.Time) *Handler {
 	h := NewHandler(database.New(db), config.PublicConfig{
 		StationTZ:  "Asia/Dhaka",
 		LiveWindow: 90 * time.Minute,
-		CacheTTL:   time.Minute,
 	})
 	h.Now = func() time.Time { return now }
 	return h
@@ -263,7 +262,40 @@ func TestGetCurrentUnavailable(t *testing.T) {
 	})
 }
 
-func TestGetCurrentRevalidatesWithoutRefetching(t *testing.T) {
+// TestGetCurrentReadsTheDatabaseEveryTime is the contract behind "always
+// latest": no in-process copy may answer a request, so the second call must hit
+// the queries again rather than return what the first one built.
+func TestGetCurrentReadsTheDatabaseEveryTime(t *testing.T) {
+	db := testdb.New(
+		testdb.Handler{Match: matchCountActive, Row: []any{int64(2)}},
+		testdb.Handler{Match: matchObserving, Row: []any{testTimestamp(testNow.Add(-24 * time.Hour))}},
+		testdb.Handler{Match: matchLatest, Rows: [][]any{
+			latestRow("station-a", testNow.Add(-10*time.Minute), 28.2, 66.0, 1010.8),
+		}},
+	)
+	app := newTestApp(newTestHandler(db, testNow))
+
+	status, _, _ := get(t, app, "/api/v1/public/current", nil)
+	if status != fiber.StatusOK {
+		t.Fatalf("first status = %d, want 200", status)
+	}
+	afterFirst := db.Calls()
+
+	status, header, _ := get(t, app, "/api/v1/public/current", nil)
+	if status != fiber.StatusOK {
+		t.Fatalf("second status = %d, want 200", status)
+	}
+	if db.Calls() <= afterFirst {
+		t.Fatalf("second request issued no queries (%d -> %d): a cache answered it", afterFirst, db.Calls())
+	}
+	if got := header.Get(fiber.HeaderCacheControl); got != "no-cache" {
+		t.Fatalf("Cache-Control = %q, want %q so viewers revalidate", got, "no-cache")
+	}
+}
+
+// TestGetCurrentRevalidatesAgainstFreshData keeps the conditional GET: the 304
+// is decided by what the database holds now, not by a stored copy.
+func TestGetCurrentRevalidatesAgainstFreshData(t *testing.T) {
 	db := testdb.New(
 		testdb.Handler{Match: matchCountActive, Row: []any{int64(2)}},
 		testdb.Handler{Match: matchObserving, Row: []any{testTimestamp(testNow.Add(-24 * time.Hour))}},
@@ -292,8 +324,9 @@ func TestGetCurrentRevalidatesWithoutRefetching(t *testing.T) {
 	if got := header.Get(fiber.HeaderETag); got != etag {
 		t.Fatalf("304 ETag = %q, want %q", got, etag)
 	}
-	if db.Calls() != queriesAfterFirst {
-		t.Fatalf("304 issued %d extra queries", db.Calls()-queriesAfterFirst)
+	// The validator is computed from a fresh read, so the queries must run.
+	if db.Calls() <= queriesAfterFirst {
+		t.Fatalf("revalidation issued no queries: the 304 came from a cache, not the database")
 	}
 }
 
@@ -301,7 +334,6 @@ func TestGetCurrentInvalidTimezone(t *testing.T) {
 	h := NewHandler(database.New(testdb.New()), config.PublicConfig{
 		StationTZ:  "Not/ARealZone",
 		LiveWindow: time.Minute,
-		CacheTTL:   time.Minute,
 	})
 	status, _, body := get(t, newTestApp(h), "/api/v1/public/current", nil)
 	if status != fiber.StatusBadRequest {
@@ -468,7 +500,6 @@ func TestGetReadingsInvalidTimezone(t *testing.T) {
 	h := NewHandler(database.New(testdb.New()), config.PublicConfig{
 		StationTZ:  "Not/ARealZone",
 		LiveWindow: time.Minute,
-		CacheTTL:   time.Minute,
 	})
 	status, _, body := get(t, newTestApp(h), "/api/v1/public/readings?range=day", nil)
 	if status != fiber.StatusBadRequest {

@@ -34,11 +34,6 @@ func (h *Handler) GetReadings(c *fiber.Ctx) error {
 	}
 
 	now := h.clock()
-	cacheKey := cacheKeyReadings(rng)
-	if body, etag, cached := h.Cache.Get(cacheKey, now); cached {
-		return h.serve(c, body, etag)
-	}
-
 	stations, err := h.Queries.CountActiveDevices(c.Context())
 	if err != nil {
 		return h.internalError(c, "Failed to count stations")
@@ -111,5 +106,5 @@ func (h *Handler) GetReadings(c *fiber.Ctx) error {
 		GeneratedAt: now.UTC(),
 		Buckets:     buckets,
 	}
-	return h.writeJSON(c, cacheKey, etagFor("readings", rng, newest), now, resp)
+	return h.writeJSON(c, etagFor("readings", rng, newest), resp)
 }

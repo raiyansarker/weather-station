@@ -14,7 +14,6 @@ import (
 const (
 	DefaultStationTZ  = "Asia/Dhaka"
 	DefaultLiveWindow = 90 * time.Minute
-	DefaultPublicTTL  = 30 * time.Second
 )
 
 type Config struct {
@@ -54,11 +53,11 @@ type IngestConfig struct {
 // PublicConfig tunes the unauthenticated /api/v1/public routes. StationTZ is
 // the IANA zone that daily/monthly buckets are cut in and that is reported to
 // clients; LiveWindow is how old a station's newest reading may be for /current
-// to count it; CacheTTL is the in-process response cache lifetime.
+// to count it. There is no cache lifetime: public responses are rebuilt from the
+// database on every request.
 type PublicConfig struct {
 	StationTZ  string
 	LiveWindow time.Duration
-	CacheTTL   time.Duration
 }
 
 // Load reads optional .env (or ENV_FILE), then builds config from environment variables.
@@ -71,10 +70,6 @@ func Load() (*Config, error) {
 	_ = godotenv.Load(envFile)
 
 	liveWindow, err := durationEnv("PUBLIC_LIVE_WINDOW", DefaultLiveWindow)
-	if err != nil {
-		return nil, err
-	}
-	cacheTTL, err := durationEnv("PUBLIC_CACHE_TTL", DefaultPublicTTL)
 	if err != nil {
 		return nil, err
 	}
@@ -102,7 +97,6 @@ func Load() (*Config, error) {
 		Public: PublicConfig{
 			StationTZ:  firstNonEmpty(os.Getenv("STATION_TZ"), DefaultStationTZ),
 			LiveWindow: liveWindow,
-			CacheTTL:   cacheTTL,
 		},
 		Ingest: IngestConfig{
 			RequireAuth: requireIngestAuth,

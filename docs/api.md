@@ -341,7 +341,6 @@ Rows are created from `pong` frames whose round trip the server can time: the pr
 | --- | --- | --- |
 | `STATION_TZ` | `Asia/Dhaka` | Zone that daily/monthly buckets are cut in and that is reported as `timezone` |
 | `PUBLIC_LIVE_WINDOW` | `90m` | How old a station's newest reading may be for `/current` to count it |
-| `PUBLIC_CACHE_TTL` | `30s` | In-process response cache lifetime |
 
 ### GET /api/v1/public/current
 
@@ -438,14 +437,14 @@ Sensor read failures are stored as ordinary rows, so the public aggregations dro
 
 ### Caching and conditional requests
 
-Both endpoints send `Cache-Control: public, max-age=60` and a weak `ETag` derived from the newest reading time used (plus the `range` for `/readings`). Repeat the request with the validator to get a bodyless `304`:
+There is no cache. Both endpoints are rebuilt from Postgres on every request, and they say so: `Cache-Control: no-cache`, plus a weak `ETag` derived from the newest reading time used (plus the `range` for `/readings`). A reader therefore always sees the newest reading, and pays only for a `304` when nothing has landed since its last request. Repeat the request with the validator to get a bodyless `304`:
 
 ```bash
 etag=$(curl -sI http://localhost:8000/api/v1/public/current | awk -F': ' 'tolower($1)=="etag"{print $2}' | tr -d '\r')
 curl -s -o /dev/null -w '%{http_code}\n' -H "If-None-Match: $etag" http://localhost:8000/api/v1/public/current
 ```
 
-Responses are also cached in process for `PUBLIC_CACHE_TTL` (keyed by endpoint plus `range`), so a 304 or a repeated `200` can be served without touching Postgres. `Vary: Accept-Encoding` is set and the public group is gzip-compressed, so request `Accept-Encoding: gzip` for the larger readings payload.
+A conditional request still runs its queries: the validator is computed from the current rows, so a `304` means the data really is unchanged rather than that a stored copy answered. That costs three queries per `/current` call and three per `/readings` call (four when the window came back empty); the per-IP rate limit is the intended ceiling on that. `Vary: Accept-Encoding` is set and the public group is gzip-compressed, so request `Accept-Encoding: gzip` for the larger readings payload.
 
 ### Rate limit
 

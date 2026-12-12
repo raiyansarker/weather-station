@@ -31,7 +31,6 @@ func routeTestConfig() *config.Config {
 		Public: config.PublicConfig{
 			StationTZ:  config.DefaultStationTZ,
 			LiveWindow: config.DefaultLiveWindow,
-			CacheTTL:   config.DefaultPublicTTL,
 		},
 	}
 }

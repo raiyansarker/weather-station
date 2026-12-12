@@ -23,11 +23,9 @@ func (h *Handler) GetCurrent(c *fiber.Ctx) error {
 		return h.badRequest(c, "Invalid timezone configuration")
 	}
 
+	// Always a fresh read: the point of this endpoint is the newest reading, and
+	// a cached copy can only ever be older than the database.
 	now := h.clock()
-	if body, etag, ok := h.Cache.Get(cacheKeyCurrent, now); ok {
-		return h.serve(c, body, etag)
-	}
-
 	stations, err := h.Queries.CountActiveDevices(c.Context())
 	if err != nil {
 		return h.internalError(c, "Failed to count stations")
@@ -87,5 +85,5 @@ func (h *Handler) GetCurrent(c *fiber.Ctx) error {
 		resp.Current.PressureHpa = &pressure
 	}
 
-	return h.writeJSON(c, cacheKeyCurrent, etagFor("current", "", newest), now, resp)
+	return h.writeJSON(c, etagFor("current", "", newest), resp)
 }

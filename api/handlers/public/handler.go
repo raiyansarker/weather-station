@@ -18,9 +18,13 @@ import (
 // Fixed network metadata reported with every payload. The network has a single
 // deployment-wide identity, so these are constants rather than device facts.
 const (
-	networkName       = "Weather Station Network"
-	cadenceMinutes    = 60
-	cacheControlValue = "public, max-age=60"
+	networkName    = "Weather Station Network"
+	cadenceMinutes = 60
+	// cacheControlValue keeps viewers off stale copies: no-store would forbid
+	// even a conditional GET, while no-cache forces a revalidation every time,
+	// so a reader always gets what the database holds right now and pays only
+	// for a 304 when nothing has landed since. Nothing is cached server-side.
+	cacheControlValue = "no-cache"
 )
 
 // networkSensors lists the fitted sensor models. Copied into responses so a
@@ -39,8 +43,6 @@ type Handler struct {
 	// LiveWindow is how old a station's newest reading may be to count as
 	// reporting in /current.
 	LiveWindow time.Duration
-	// Cache is the in-process response cache.
-	Cache *Cache
 	// Now is overridable in tests; nil means time.Now.
 	Now func() time.Time
 }
@@ -58,7 +60,6 @@ func NewHandler(queries *database.Queries, cfg config.PublicConfig) *Handler {
 	if h.LiveWindow <= 0 {
 		h.LiveWindow = config.DefaultLiveWindow
 	}
-	h.Cache = NewCache(cfg.CacheTTL)
 	return h
 }
 
@@ -74,8 +75,8 @@ func (h *Handler) location() (*time.Location, error) {
 	return time.LoadLocation(h.StationTZ)
 }
 
-// serve writes a cached or freshly built payload: public cache headers, an
-// ETag, and 304 when the caller already has this representation.
+// serve writes a payload with the revalidation headers: an ETag, no-cache so a
+// viewer asks again, and 304 when the caller already has this representation.
 func (h *Handler) serve(c *fiber.Ctx, body []byte, etag string) error {
 	c.Set(fiber.HeaderCacheControl, cacheControlValue)
 	c.Set(fiber.HeaderETag, etag)
@@ -122,12 +123,12 @@ func (h *Handler) internalError(c *fiber.Ctx, msg string) error {
 	})
 }
 
-// writeJSON marshals and serves a payload through the cache/ETag path.
-func (h *Handler) writeJSON(c *fiber.Ctx, cacheKey string, etag string, now time.Time, payload any) error {
+// writeJSON marshals and serves a freshly built payload. Every request reads the
+// database; there is no in-process copy to go stale.
+func (h *Handler) writeJSON(c *fiber.Ctx, etag string, payload any) error {
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return h.internalError(c, "Failed to encode response")
 	}
-	h.Cache.Set(cacheKey, body, etag, now)
 	return h.serve(c, body, etag)
 }

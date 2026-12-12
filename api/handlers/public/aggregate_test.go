@@ -241,22 +241,6 @@ func TestIfNoneMatchMatches(t *testing.T) {
 	}
 }
 
-func TestCacheRespectsTTL(t *testing.T) {
-	cache := NewCache(time.Minute)
-	now := time.Date(2026, 10, 10, 12, 0, 0, 0, time.UTC)
-	cache.Set("current", []byte(`{}`), `W/"current-1"`, now)
-
-	if _, etag, ok := cache.Get("current", now.Add(30*time.Second)); !ok || etag != `W/"current-1"` {
-		t.Fatalf("entry missing inside TTL (ok=%v etag=%q)", ok, etag)
-	}
-	if _, _, ok := cache.Get("current", now.Add(61*time.Second)); ok {
-		t.Fatal("entry survived its TTL")
-	}
-	if _, _, ok := cache.Get("readings:day", now); ok {
-		t.Fatal("unknown key reported a hit")
-	}
-}
-
 func TestIsPlausibleReading(t *testing.T) {
 	cases := []struct {
 		name        string

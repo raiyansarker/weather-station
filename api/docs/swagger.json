@@ -305,7 +305,7 @@
         "security": [],
         "tags": ["public"],
         "summary": "Network-wide current conditions",
-        "description": "Unauthenticated and aggregated across every device with status = active. Each reporting station contributes exactly one value: its newest *plausible* reading inside PUBLIC_LIVE_WINDOW, skipping implausible frames (temperature outside -40..60 C, humidity at or below 0 or above 100 %, pressure outside 800..1100 hPa) and falling back to the station's previous valid reading. mean/min/max are computed across those per-station values. No device id, name, ip, ssid or key appears in the payload. Sends Cache-Control: public, max-age=60 and a weak ETag derived from the newest reading time; repeat the request with If-None-Match to get 304.",
+        "description": "Unauthenticated and aggregated across every device with status = active. Each reporting station contributes exactly one value: its newest *plausible* reading inside PUBLIC_LIVE_WINDOW, skipping implausible frames (temperature outside -40..60 C, humidity at or below 0 or above 100 %, pressure outside 800..1100 hPa) and falling back to the station's previous valid reading. mean/min/max are computed across those per-station values. No device id, name, ip, ssid or key appears in the payload. Sends Cache-Control: no-cache (nothing is cached server-side, every request reads the database) and a weak ETag derived from the newest reading time; repeat the request with If-None-Match to get 304 when no new reading has landed.",
         "responses": {
           "200": {
             "description": "Snapshot; stale is true when no station reported inside the live window",
